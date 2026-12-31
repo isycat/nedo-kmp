@@ -90,8 +90,9 @@ the turns, with the lowest and highest behind it.
 
 What to know before quoting these:
 
-- One card and one scene. Vulkan and WebGPU outside a browser use the card's matrix cores, which Chrome does not offer to
-  a page. A card without them will be slower than the first table says.
+- One card and one scene, `two-layers`. They say nothing about other scenes, which have not been timed beside NeDO's code.
+- Vulkan and WebGPU outside a browser use the card's matrix cores, which Chrome does not offer to a page. A card without
+  them will be slower than the first table says.
 - The comparison is with NeDO's CUDA code only. Its authors also show WebGPU demos in the browser, which are not compared here.
 - Chrome was headless, on Linux. Chrome on Windows and every Mac are not timed yet.
 - The cloth is not the same to the last digit. After 20 steps this port's lies 1.2 to 1.6 mm from NeDO's, where two runs
