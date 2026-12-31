@@ -1,0 +1,47 @@
+# Overrides on top of detekt's default rule set.
+
+naming:
+  MatchingDeclarationName:
+    multiplatformTargets: ['common', 'native', 'wasmJs']
+
+complexity:
+  LongMethod:
+    # A derivative written out by hand is one derivation: the gradient of a hinge angle is a hundred lines of chain
+    # rule, and cut in pieces it can no longer be read against the formula it follows.
+    threshold: 110
+  CyclomaticComplexMethod:
+    # A table of codes, one line each, is a table and not a tangle.
+    ignoreSimpleWhenEntries: true
+  LongParameterList:
+    # A segment against a triangle is an array of coordinates and five places in it.
+    functionThreshold: 8
+    # Parameters with defaults are optional, not a burden on the caller.
+    ignoreDefaultParameters: true
+    # A camera or a grid has as many values as it has.
+    constructorThreshold: 10
+  TooManyFunctions:
+    # A binding to a browser call is one function each.
+    excludes: ['**/wasmJsMain/**']
+    ignorePrivate: true
+    ignoreOverridden: true
+    # WebGPU's own calls, which the platforms implement.
+    thresholdInInterfaces: 15
+
+style:
+  LoopWithTooManyJumpStatements:
+    # A loop over triangles, hinges or contact pairs skips the ones a term does not apply to, each for its own reason.
+    active: false
+  WildcardImport:
+    # The names of WebGPU's and Vulkan's C functions and constants, of which there are hundreds.
+    excludeImports: ['com.isycat.nedo.gpu.wgpu.*', 'com.isycat.nedo.gpu.vulkan.*']
+  MaxLineLength:
+    # ktlint checks it.
+    active: false
+  MagicNumber:
+    # Vertex layouts, uniform offsets and shader constants are numbers by nature. Those with a meaning have a name.
+    active: false
+  UnusedParameter:
+    # Parameters used in js("...") look unused to detekt.
+    excludes: ['**/wasmJsMain/**', '**/wasmJsTest/**']
+  UnusedPrivateMember:
+    excludes: ['**/wasmJsMain/**', '**/wasmJsTest/**']

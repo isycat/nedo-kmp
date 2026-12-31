@@ -1,0 +1,103 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "registers.glsl"
+// Each vertex's nine numbers through the encoder and its first normalisation, as encode.wgsl and features.wgsl work it.
+layout(set = 0, binding = 1) readonly buffer Gradient { float gradient[]; };
+layout(set = 0, binding = 2) readonly buffer LastGradient { float last_gradient[]; };
+layout(set = 0, binding = 3) readonly buffer LastUpdate { float last_update[]; };
+layout(set = 0, binding = 4) readonly buffer Pinned { uint pinned[]; };
+// See state.wgsl.
+layout(set = 0, binding = 5) readonly buffer State { vec4 state[]; };
+layout(set = 0, binding = 6) readonly buffer WeightsOf { uvec4 weights[]; };
+layout(set = 0, binding = 7) readonly buffer Numbers { vec4 numbers[]; };
+// Every vertex's state as encoded, and behind those of all tiles the same normalised.
+layout(set = 0, binding = 8) writeonly buffer StatesOf { uvec4 states[]; };
+
+// Where things lie in `weights`, in `numbers` (see `RegisterWeights`) and in `held`.
+const uint FIRST = 0;
+const uint SECOND = FIRST + WIDTH * 2;
+const uint FIRST_BIAS = 0;
+const uint SECOND_BIAS = FIRST_BIAS + WIDTH;
+const uint SEEN = 0;
+const uint SEEN_WEIGHTS = SEEN + BLOCK * 3;
+const uint BIAS = WIDTH * 13;
+const uint NORMAL = BLOCK * 13;
+// The nine numbers of a vertex are made up to sixteen.
+const uint INPUTS = 16 / SIDE;
+const uint STARTED = 1;
+const uint PARTS = 26;
+
+// The root mean square of the free vertices' gradient, from the parts describe.wgsl has left.
+float gradient_size() {
+    float peak = 0.0, free = 0.0, squares = 0.0;
+    const uint parts = min((cloth + 64 * run - 1) / (64 * run), uint(state.length()) - PARTS);
+    for (uint part = 0; part < parts; part++) {
+        const vec4 its = state[PARTS + part];
+        peak = max(peak, its.x);
+        free += its.y;
+        squares += its.z;
+    }
+    const float divisor = peak > 0.0 ? peak : 1.0;
+    return max(peak * sqrt(max(squares / (divisor * divisor) / max(3.0 * free, 1.0), TINY)), TINY);
+}
+
+vec3 clipped(vec3 x) { return 10.0 * tanh(clamp(x / 10.0, vec3(-20.0), vec3(20.0))); }
+
+void see(uint lane) {
+    const uint v = vertices_from() + lane;
+    vec3 g = vec3(0), h = vec3(0), u = vec3(0);
+    if (v < cloth && pinned[min(v, cloth - 1)] == 0) {
+        const uint i = 3 * v;
+        const float size = gradient_size();
+        const vec3 stride = max(exp(state[STARTED].xyz), vec3(TINY));
+        g = clipped(vec3(gradient[i], gradient[i + 1], gradient[i + 2]) / size);
+        h = clipped(vec3(last_gradient[i], last_gradient[i + 1], last_gradient[i + 2]) / size);
+        u = clipped(vec3(last_update[i], last_update[i + 1], last_update[i + 2]) / stride);
+    }
+    held[SEEN + lane * 3] = uvec4(packHalf2x16(g.xy), packHalf2x16(vec2(g.z, h.x)), packHalf2x16(h.yz), packHalf2x16(u.xy));
+    held[SEEN + lane * 3 + 1] = uvec4(packHalf2x16(vec2(u.z, 0)), 0, 0, 0);
+}
+
+void main() {
+    const uint lane = gl_LocalInvocationIndex;
+    if (lane < BLOCK) see(lane);
+    FETCH(FIRST, SEEN_WEIGHTS, WIDTH, 2)
+    FETCH_BIASES(FIRST_BIAS, BIAS, WIDTH)
+    meet();
+    States seen[INPUTS];
+    [[unroll]] for (uint b = 0; b < INPUTS; b++) {
+        coopMatLoad(seen[b], held, SEEN + team() * SIDE * 3 + EIGHTS * b, 3, gl_CooperativeMatrixLayoutRowMajor);
+    }
+    Sums s[ALL];
+    START(s, ALL, BIAS, WIDTH)
+    ADD(s, ALL, seen, INPUTS, SEEN_WEIGHTS)
+    EACH(s, ALL, silu_of)
+    States x[ALL];
+    TAKE(x, s, ALL)
+    meet();
+    FETCH(SECOND, 0, WIDTH, 12)
+    FETCH_BIASES(SECOND_BIAS, BIAS, WIDTH)
+    meet();
+    START(s, ALL, BIAS, WIDTH)
+    ADD(s, ALL, x, ALL, 0)
+    meet();
+    // Written to main memory from registers, each piece would be a part of the 32 bytes that memory takes at once, which it
+    // would have to read first. So the states are put in order here.
+    [[unroll]] for (uint b = 0; b < ALL; b++) {
+        const coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator> half_s =
+            coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator>(s[b]);
+        coopMatStore(half_s, held, team() * SIDE * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
+    }
+    NORMALISE(s)
+    [[unroll]] for (uint b = 0; b < ALL; b++) {
+        const coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator> half_s =
+            coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator>(s[b]);
+        coopMatStore(half_s, held, NORMAL + team() * SIDE * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
+    }
+    meet();
+    const uint first = 12 * vertices_from(), normal = uint(states.length()) / 2;
+    [[unroll]] for (uint i = lane; i < 12 * BLOCK; i += LANES) {
+        states[first + i] = held[i + i / 12];
+        states[normal + first + i] = held[NORMAL + i + i / 12];
+    }
+}

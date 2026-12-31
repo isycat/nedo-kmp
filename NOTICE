@@ -1,0 +1,21 @@
+nedo-kmp
+Licensed under the GNU Affero General Public License, version 3 (see LICENSE).
+
+This product includes software ported to Kotlin and WGSL from the following, and changed since. Their licence is in third-party/nedo/LICENSE:
+
+1. Neural Deformable Optimizer (NeDO), and the weights checkpoints/2026-12-05.pt
+   Copyright 2026 Jingyu Zhou, Chenyang Zhou, Anka He Chen
+   Source: https://github.com/zhojyu/nedo
+   License: Apache License, Version 2.0
+
+2. Newton Physics Engine (Divide and Truncate, separating planes), as adapted in NeDO
+   Copyright (c) 2025-2026 The Newton Developers
+   Source: https://github.com/newton-physics/newton
+   License: Apache License, Version 2.0
+
+3. NVIDIA Warp (closest points between two edges)
+   Copyright (c) NVIDIA Corporation
+   Source: https://github.com/NVIDIA/warp
+   License: Apache License, Version 2.0
+
+Everything else that others made, with its terms, is listed in third-party/README.md.

@@ -1,0 +1,185 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "registers.glsl"
+// The rest of the network, as update.wgsl works it: each vertex hears the mean of its neighbours' normalised states, works
+// on it in the block's two layer pairs, and reads out its raw direction. The sum of all states goes to the step scale's
+// head, as in pool_now.wgsl.
+layout(set = 0, binding = 1) readonly buffer GraphStart { uint graph_start[]; };
+layout(set = 0, binding = 2) readonly buffer GraphItems { uint graph_items[]; };
+layout(set = 0, binding = 3) readonly buffer StatesOf { uvec4 states[]; };
+layout(set = 0, binding = 4) readonly buffer WeightsOf { uvec4 weights[]; };
+layout(set = 0, binding = 5) readonly buffer Numbers { vec4 numbers[]; };
+layout(set = 0, binding = 6) writeonly buffer Raw { float raw[]; };
+layout(set = 0, binding = 7) buffer State { int state[]; };
+
+// Where things lie in `weights`, in `numbers` (see `RegisterWeights`) and in `held`.
+const uint PROJECTION = WIDTH * 2 + WIDTH * 12;
+const uint MIDDLE = PROJECTION + WIDTH * 12;
+const uint PARTS_OF_MIDDLE = 6;
+const uint WIDEN = 64 * 12;
+const uint NARROW = WIDTH * 8;
+const uint HEAD_FIRST = MIDDLE + PARTS_OF_MIDDLE * (WIDEN + NARROW);
+const uint HEAD_SECOND = HEAD_FIRST + WIDTH * 12;
+const uint PROJECTION_BIAS = 2 * WIDTH;
+const uint WIDEN_BIAS = PROJECTION_BIAS + WIDTH;
+const uint NARROW_BIAS = WIDEN_BIAS + 4 * WIDTH;
+const uint HEAD_FIRST_BIAS = NARROW_BIAS + WIDTH;
+const uint HEAD_SECOND_BIAS = HEAD_FIRST_BIAS + WIDTH;
+const uint LAST_SCALE = HEAD_SECOND_BIAS + 16;
+const uint LAST_SHIFT = LAST_SCALE + WIDTH;
+const uint LARGEST_STATE = LAST_SHIFT + WIDTH;
+const uint OWN = BLOCK * 13;
+const uint NARROWING = 64 * 13;
+// The biases lie behind the weights that they go with.
+const uint BIAS = WIDTH * 13;
+const uint BIAS_AFTER = BIAS + SIDE * (WIDTH / 4 + 1);
+const uint MIDDLE_BIAS = NARROWING + WIDTH * 9;
+const uint POOLED = 8;
+
+float number(uint i) { return numbers[i / 4][i % 4]; }
+// GELU by the same fit as `erfc` in math.wgsl.
+float gelu_of(const in uint row, const in uint column, const in float x) {
+    const float z = abs(x) * 0.70710678;
+    const float t = 1.0 / (1.0 + 0.5 * z);
+    const float series = -1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807
+        + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277))))))));
+    const float value = t * exp(-z * z + series);
+    return 0.5 * x * (x <= 0.0 ? value : 2.0 - value);
+}
+// Leaves out rows past the end of the cloth.
+float there(const in uint row, const in uint column, const in float x, const in uint first) { return first + row < cloth ? x : 0.0; }
+
+// An invocation adds up three times eight numbers of two vertices, next to its neighbours'. All it reads for the next
+// neighbour it reads at once: one after the other, it would mostly wait for memory.
+void hear(uint lane) {
+    const uint normal = uint(states.length()) / 2;
+    uint mine[2], start[2], count[2];
+    [[unroll]] for (uint h = 0; h < 2; h++) {
+        mine[h] = min(vertices_from() + lane / 4 + 32 * h, cloth - 1);
+        start[h] = graph_start[mine[h]];
+        count[h] = graph_start[mine[h] + 1] - start[h];
+    }
+    vec4 low[2][3], high[2][3];
+    [[unroll]] for (uint h = 0; h < 2; h++) [[unroll]] for (uint i = 0; i < 3; i++) low[h][i] = high[h][i] = vec4(0);
+    const uint most = max(count[0], count[1]);
+    for (uint n = 0; n < most; n++) {
+        uvec4 eight[2][3];
+        [[unroll]] for (uint h = 0; h < 2; h++) {
+            const uint other = 12 * graph_items[start[h] + min(n, count[h] - 1)] + lane % 4;
+            [[unroll]] for (uint i = 0; i < 3; i++) eight[h][i] = states[normal + other + 4 * i];
+        }
+        [[unroll]] for (uint h = 0; h < 2; h++) {
+            const float by = n < count[h] ? 1.0 : 0.0;
+            [[unroll]] for (uint i = 0; i < 3; i++) {
+                low[h][i] += by * vec4(unpackHalf2x16(eight[h][i].x), unpackHalf2x16(eight[h][i].y));
+                high[h][i] += by * vec4(unpackHalf2x16(eight[h][i].z), unpackHalf2x16(eight[h][i].w));
+            }
+        }
+    }
+    [[unroll]] for (uint h = 0; h < 2; h++) {
+        const uint row = lane / 4 + 32 * h;
+        const float by = vertices_from() + row < cloth ? 1.0 / float(count[h]) : 0.0;
+        [[unroll]] for (uint i = 0; i < 3; i++) {
+            const vec4 a = low[h][i] * by, b = high[h][i] * by;
+            const uint at = 4 * i + lane % 4;
+            held[row * 13 + at] = uvec4(packHalf2x16(a.xy), packHalf2x16(a.zw), packHalf2x16(b.xy), packHalf2x16(b.zw));
+            held[OWN + row * 13 + at] = states[12 * (vertices_from() + row) + at];
+        }
+    }
+}
+
+void main() {
+    const uint lane = gl_LocalInvocationIndex;
+    hear(lane);
+    meet();
+    States x[ALL];
+    Sums s[ALL];
+    [[unroll]] for (uint b = 0; b < ALL; b++) {
+        coopMatLoad(x[b], held, team() * SIDE * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
+        coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator> own;
+        coopMatLoad(own, held, OWN + team() * SIDE * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
+        s[b] = Sums(own);
+    }
+    meet();
+    FETCH(PROJECTION, 0, WIDTH, 12)
+    FETCH_BIASES(PROJECTION_BIAS, BIAS, WIDTH)
+    FETCH_BIASES(NARROW_BIAS, BIAS_AFTER, WIDTH)
+    meet();
+    [[unroll]] for (uint b = 0; b < ALL; b++) {
+        Sums bias;
+        BIASES(bias, b, BIAS, WIDTH)
+        s[b] = s[b] + bias;
+    }
+    ADD(s, ALL, x, ALL, 0)
+    {
+        Sums normal[ALL] = s;
+        NORMALISE(normal)
+        TAKE(x, normal, ALL)
+    }
+    // What the middle adds to starts from the biases of its second layer.
+    [[unroll]] for (uint b = 0; b < ALL; b++) {
+        Sums bias;
+        BIASES(bias, b, BIAS_AFTER, WIDTH)
+        s[b] = s[b] + bias;
+    }
+    // The wide middle, 64 of its 384 numbers at a time, which never lies there whole.
+    [[dont_unroll]] for (uint part = 0; part < PARTS_OF_MIDDLE; part++) {
+        meet();
+        const uint from = MIDDLE + part * (WIDEN + NARROW);
+        FETCH(from, 0, 64, 12)
+        FETCH(from + WIDEN, NARROWING, WIDTH, 8)
+        FETCH_BIASES(WIDEN_BIAS + part * 64, MIDDLE_BIAS, 64)
+        meet();
+        Sums wide[PART];
+        START(wide, PART, MIDDLE_BIAS, 64)
+        ADD(wide, PART, x, ALL, 0)
+        EACH(wide, PART, gelu_of)
+        States bent[PART];
+        TAKE(bent, wide, PART)
+        ADD(s, ALL, bent, PART, NARROWING)
+    }
+    NORMALISE(s)
+    TAKE(x, s, ALL)
+    meet();
+    [[unroll]] for (uint b = 0; b < ALL; b++) {
+        coopMatPerElementNV(s[b], s[b], there, vertices_from() + team() * SIDE);
+        Sums total;
+        coopMatReduceNV(total, s[b], gl_CooperativeMatrixReduceColumnNV, added);
+        // Every row is the same: it is the first that counts.
+        coopMatStore(total, held, (team() * ALL + b) * SIDE * FOURS, FOURS, gl_CooperativeMatrixLayoutRowMajor);
+    }
+    meet();
+    if (lane < WIDTH / 4) {
+        vec4 total = vec4(0);
+        [[unroll]] for (uint t = 0; t < TEAMS; t++) total += uintBitsToFloat(held[(t * ALL + lane / FOURS) * SIDE * FOURS + lane % FOURS]);
+        const float unit = 1073741824.0 / (number(LARGEST_STATE) * float(cloth));
+        const float rows = float(min(BLOCK, cloth - min(vertices_from(), cloth)));
+        [[unroll]] for (uint i = 0; i < 4; i++) {
+            const uint k = 4 * lane + i;
+            const int whole = int(round((total[i] * number(LAST_SCALE + k) + rows * number(LAST_SHIFT + k)) * unit));
+            atomicAdd(state[POOLED + k], whole, gl_ScopeQueueFamily, gl_StorageSemanticsBuffer, gl_SemanticsRelaxed);
+        }
+    }
+    meet();
+    FETCH(HEAD_FIRST, 0, WIDTH, 12)
+    FETCH_BIASES(HEAD_FIRST_BIAS, BIAS, WIDTH)
+    meet();
+    START(s, ALL, BIAS, WIDTH)
+    ADD(s, ALL, x, ALL, 0)
+    EACH(s, ALL, silu_of)
+    TAKE(x, s, ALL)
+    meet();
+    FETCH(HEAD_SECOND, 0, 16, 12)
+    meet();
+    Sums direction[1];
+    direction[0] = Sums(0.0);
+    ADD(direction, 1, x, ALL, 0)
+    meet();
+    coopMatStore(direction[0], held, team() * SIDE * 5, 5, gl_CooperativeMatrixLayoutRowMajor);
+    meet();
+    const uint v = vertices_from() + lane;
+    if (lane < BLOCK && v < cloth) {
+        const vec4 d = uintBitsToFloat(held[lane * 5]);
+        [[unroll]] for (uint axis = 0; axis < 3; axis++) raw[3 * v + axis] = d[axis] + number(HEAD_SECOND_BIAS + axis);
+    }
+}

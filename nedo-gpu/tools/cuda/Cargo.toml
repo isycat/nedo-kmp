@@ -1,0 +1,16 @@
+# A CUDA backend for the solver's own WGSL programs, to measure the other backends against. The tests load it; nothing
+# that ships depends on it.
+[package]
+name = "nedo-cuda"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "nedo_cuda"
+crate-type = ["cdylib"]
+
+[dependencies]
+naga = { version = "=29.0.3", features = ["wgsl-in"] }
+libloading = "0.8"

@@ -1,0 +1,257 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index cdb2c12..78017bf 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -54,7 +54,7 @@ metal = ["wgc/metal"]
+ angle = ["wgc/gles"]
+ 
+ ## Enables the Vulkan backend on Windows, Linux, and Android.
+-vulkan = ["wgc/vulkan"]
++vulkan = ["wgc/vulkan", "dep:naga", "dep:ash", "naga/wgsl-in", "naga/spv-out"]
+ ## Enables the OpenGL/GLES backend on Windows, Linux, Android.
+ gles = ["wgc/gles"]
+ 
+@@ -118,6 +118,11 @@ workspace = true
+ workspace = true
+ optional = true
+ 
++[dependencies.ash]
++version = "0.38"
++optional = true
++default-features = false
++
+ [dependencies.serde]
+ version = "1"
+ optional = true
+diff --git a/src/conv.rs b/src/conv.rs
+index f7e51f9..a95da78 100644
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -494,7 +494,8 @@ pub(crate) unsafe fn map_device_descriptor<'a>(
+             // TODO(wgpu.h)
+             memory_hints: Default::default(),
+             trace: Default::default(),
+-            experimental_features: wgt::ExperimentalFeatures::disabled(),
++            // The library asks for cooperative matrices, and only where wgpuAdapterMatrixCores says they are there.
++            experimental_features: unsafe { wgt::ExperimentalFeatures::enabled() },
+         },
+         match des.uncapturedErrorCallbackInfo.callback {
+             None => None,
+diff --git a/src/lib.rs b/src/lib.rs
+index ba92673..e0d28aa 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -32,6 +32,8 @@ use crate::conv::map_primitive_state;
+ 
+ pub mod conv;
+ pub mod logging;
++#[cfg(feature = "vulkan")]
++pub mod products;
+ pub mod unimplemented;
+ pub mod utils;
+ 
+@@ -812,6 +814,83 @@ pub unsafe extern "C" fn wgpuAdapterHasFeature(
+     adapter_features.contains(feature) as native::WGPUBool
+ }
+ 
++// How a subgroup can multiply 16 by 16 matrices of 16-bit floats together: 1 with sums in 16 bits, 2 with sums in 32,
++// 3 either way, 0 not at all.
++#[no_mangle]
++pub unsafe extern "C" fn wgpuAdapterMatrixCores(adapter: native::WGPUAdapter) -> u32 {
++    let adapter = adapter.as_ref().expect("invalid adapter");
++    let mut sums = 0;
++    for kind in adapter.context.adapter_cooperative_matrix_properties(adapter.id) {
++        if (kind.m_size, kind.n_size, kind.k_size) == (16, 16, 16) && kind.ab_type == wgt::CooperativeScalarType::F16 {
++            sums |= match kind.cr_type {
++                wgt::CooperativeScalarType::F16 => 1,
++                wgt::CooperativeScalarType::F32 => 2,
++                _ => 0,
++            };
++        }
++    }
++    sums
++}
++
++// How many invocations run in step, where that is known beforehand and they can hand each other numbers, or 0.
++#[no_mangle]
++pub unsafe extern "C" fn wgpuAdapterTeam(adapter: native::WGPUAdapter) -> u32 {
++    let adapter = adapter.as_ref().expect("invalid adapter");
++    let info = adapter.context.adapter_get_info(adapter.id);
++    let works = adapter.context.adapter_features(adapter.id).contains(wgt::Features::SUBGROUP);
++    if works && info.subgroup_min_size == info.subgroup_max_size { info.subgroup_min_size } else { 0 }
++}
++
++#[cfg(not(feature = "vulkan"))]
++#[no_mangle]
++pub unsafe extern "C" fn wgpuAdapterKeepsProducts(_adapter: native::WGPUAdapter) -> native::WGPUBool {
++    0
++}
++
++// Turns WGSL into SPIR-V for a Vulkan device used without wgpu, and gives `take` its words, or none and what is wrong
++// with the program. Bindings keep their numbers. Indices into workgroup memory and arrays are kept within them, and
++// buffers are left to the device's robust access. Workgroup memory starts with whatever is there.
++#[cfg(feature = "vulkan")]
++#[no_mangle]
++pub unsafe extern "C" fn wgpuSpirv(
++    code: *const u8,
++    length: usize,
++    take: extern "C" fn(*const u32, usize, *const u8, usize, *mut std::ffi::c_void),
++    user: *mut std::ffi::c_void,
++) {
++    use naga::{back::spv, front::wgsl, proc::BoundsCheckPolicy, valid};
++    let code = std::str::from_utf8(std::slice::from_raw_parts(code, length)).expect("WGSL is UTF-8");
++    let every = valid::Capabilities::all();
++    let made = (|| {
++        let mut options = wgsl::Options::new();
++        options.capabilities = every;
++        let module = wgsl::Frontend::new_with_options(options)
++            .parse(code)
++            .map_err(|e| e.emit_to_string(code))?;
++        let info = valid::Validator::new(valid::ValidationFlags::all(), every)
++            .validate(&module)
++            .map_err(|e| e.emit_to_string(code))?;
++        let options = spv::Options {
++            lang_version: (1, 3),
++            flags: spv::WriterFlags::empty(),
++            bounds_check_policies: naga::proc::BoundsCheckPolicies {
++                index: BoundsCheckPolicy::Restrict,
++                buffer: BoundsCheckPolicy::Unchecked,
++                ..Default::default()
++            },
++            zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::None,
++            force_loop_bounding: false,
++            use_storage_input_output_16: false,
++            ..Default::default()
++        };
++        spv::write_vec(&module, &info, &options, None).map_err(|e| e.to_string())
++    })();
++    match made {
++        Ok(words) => take(words.as_ptr(), words.len(), std::ptr::null(), 0, user),
++        Err(said) => take(std::ptr::null(), 0, said.as_ptr(), said.len(), user),
++    }
++}
++
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuAdapterInfoFreeMembers(adapter_info: native::WGPUAdapterInfo) {
+     utils::drop_string_view(adapter_info.vendor);
+@@ -857,7 +936,11 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+         ),
+     };
+ 
+-    let result = context.adapter_request_device(adapter_id, &desc, None, None);
++    #[cfg(feature = "vulkan")]
++    let made = products::request_device(context, adapter_id, &desc);
++    #[cfg(not(feature = "vulkan"))]
++    let made = None;
++    let result = made.unwrap_or_else(|| context.adapter_request_device(adapter_id, &desc, None, None));
+     match result {
+         Ok((device_id, queue_id)) => {
+             let device_impl = Arc::new_cyclic(|device| {
+diff --git a/src/products.rs b/src/products.rs
+new file mode 100644
+index 0000000..1fc72ae
+--- /dev/null
++++ b/src/products.rs
+@@ -0,0 +1,102 @@
++// VK_NV_cooperative_matrix2, which wgpu does not know of: with it, SPIR-V made ahead of time works on what matrix
++// cores make without storing it in between.
++
++use crate::Context;
++use ash::vk;
++use hal::api::Vulkan;
++use wgc::id;
++
++const EXTENSION: &std::ffi::CStr = c"VK_NV_cooperative_matrix2";
++
++/// VkPhysicalDeviceCooperativeMatrix2FeaturesNV.
++#[repr(C)]
++#[derive(Default)]
++struct Products {
++    s_type: vk::StructureType,
++    next: usize,
++    workgroup_scope: vk::Bool32,
++    flexible_dimensions: vk::Bool32,
++    reductions: vk::Bool32,
++    conversions: vk::Bool32,
++    per_element_operations: vk::Bool32,
++    tensor_addressing: vk::Bool32,
++    block_loads: vk::Bool32,
++}
++
++unsafe impl vk::ExtendsDeviceCreateInfo for Products {}
++unsafe impl vk::ExtendsPhysicalDeviceFeatures2 for Products {}
++
++impl Products {
++    fn new() -> Self {
++        Self { s_type: vk::StructureType::from_raw(1000593000), ..Default::default() }
++    }
++}
++
++/// What to ask of a device for the library's programs made ahead of time, or none where it cannot run them.
++unsafe fn products(context: &Context, adapter: id::AdapterId) -> Option<Products> {
++    let sums = context.adapter_cooperative_matrix_properties(adapter);
++    let needed = wgt::Features::EXPERIMENTAL_COOPERATIVE_MATRIX | wgt::Features::SHADER_F16 | wgt::Features::SUBGROUP;
++    if !context.adapter_features(adapter).contains(needed) {
++        return None;
++    }
++    let card = context.adapter_as_hal::<Vulkan>(adapter)?;
++    let device = card.raw_physical_device();
++    let instance = card.shared_instance().raw_instance();
++    let had = instance.enumerate_device_extension_properties(device).ok()?;
++    let modern = instance.get_physical_device_properties(device).api_version >= vk::API_VERSION_1_3
++        && card.shared_instance().instance_api_version() >= vk::API_VERSION_1_3;
++    if !modern || !had.iter().any(|it| it.extension_name_as_c_str() == Ok(EXTENSION)) {
++        return None;
++    }
++    let mut can = Products::new();
++    instance.get_physical_device_features2(device, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut can));
++    let blocks = sums.iter().any(|kind| {
++        (kind.m_size, kind.n_size, kind.k_size) == (16, 16, 16)
++            && kind.ab_type == wgt::CooperativeScalarType::F16
++            && kind.cr_type == wgt::CooperativeScalarType::F32
++    });
++    let works = [can.reductions, can.conversions, can.per_element_operations].iter().all(|it| *it == vk::TRUE);
++    (works && (blocks || can.flexible_dimensions == vk::TRUE)).then(|| Products {
++        flexible_dimensions: if blocks { vk::FALSE } else { vk::TRUE },
++        reductions: vk::TRUE,
++        conversions: vk::TRUE,
++        per_element_operations: vk::TRUE,
++        ..Products::new()
++    })
++}
++
++// Whether the library's programs made ahead of time run on the adapter. A device made with cooperative matrices can then
++// take them.
++#[no_mangle]
++pub unsafe extern "C" fn wgpuAdapterKeepsProducts(adapter: crate::native::WGPUAdapter) -> crate::native::WGPUBool {
++    let adapter = adapter.as_ref().expect("invalid adapter");
++    products(&adapter.context, adapter.id).is_some() as crate::native::WGPUBool
++}
++
++/// Opens a device that takes the programs made ahead of time, or none where that was not asked for or cannot be.
++pub(crate) unsafe fn request_device(
++    context: &Context,
++    adapter: id::AdapterId,
++    desc: &wgt::DeviceDescriptor<wgc::Label>,
++) -> Option<Result<(id::DeviceId, id::QueueId), wgc::instance::RequestDeviceError>> {
++    if !desc.required_features.contains(wgt::Features::EXPERIMENTAL_COOPERATIVE_MATRIX) {
++        return None;
++    }
++    let mut asked = products(context, adapter)?;
++    let mut desc = desc.clone();
++    desc.required_features |= wgt::Features::PASSTHROUGH_SHADERS;
++    let opened = context.adapter_as_hal::<Vulkan>(adapter)?.open_with_callback(
++        desc.required_features,
++        &desc.required_limits,
++        &desc.memory_hints,
++        Some(Box::new(|args| {
++            args.extensions.push(EXTENSION);
++            *args.create_info = args.create_info.push_next(&mut asked);
++        })),
++    );
++    Some(match opened {
++        Ok(device) => context.create_device_from_hal(adapter, device.into(), &desc, None, None),
++        // Asks wgpu for the same device, which says what is wrong.
++        Err(_) => return None,
++    })
++}

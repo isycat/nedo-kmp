@@ -1,0 +1,4 @@
+package = com.isycat.nedo.gpu.vulkan
+headers = vulkan/vulkan_core.h
+headerFilter = vulkan/vulkan_core.h
+compilerOpts = -DVK_NO_PROTOTYPES

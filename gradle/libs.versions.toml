@@ -1,0 +1,17 @@
+[versions]
+kotlin = "2.4.21"
+# The WebGPU library behind the native targets, built from source (tools/wgpu-native/README.md).
+# Kept at the release ditto3D-renderer pins, so that an app which links both links one wgpu.
+wgpu-native = "v29.0.1.1"
+# Vulkan's C headers, for the backend that computes with Vulkan directly.
+vulkan-headers = "v1.4.372"
+# The toolchain wgpu-native is built with.
+rust = "1.99.1"
+ktlint-gradle = "14.2.0"
+ktlint = "1.8.0"
+detekt = "1.23.8"
+
+[plugins]
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+ktlint = { id = "org.jlleitschuh.gradle.ktlint", version.ref = "ktlint-gradle" }
+detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }

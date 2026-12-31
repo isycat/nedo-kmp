@@ -1,0 +1,443 @@
+package com.isycat.nedo.gpu
+
+import com.isycat.nedo.sim.ClothModel
+import com.isycat.nedo.sim.Collider
+import com.isycat.nedo.sim.CollisionMesh
+import com.isycat.nedo.sim.OptimizerWeights
+import com.isycat.nedo.sim.Physics
+import com.isycat.nedo.sim.SolverSettings
+import kotlin.math.exp
+import kotlin.math.ln
+
+/**
+ * Advances cloth through time on the GPU, as [com.isycat.nedo.sim.ClothSolver] does on the processor with the
+ * learned optimizer: each time step minimises the step energy in [SolverSettings.iterations] proposals of the
+ * network, and every move is held within reach of where contacts were last searched.
+ *
+ * A whole time step is recorded at once and runs without the processor: where the next thing to do depends on what
+ * the cloth did, the GPU decides it. Nothing is read back unless asked for with [read].
+ *
+ * It computes in 32-bit floats, and keeps each position as a whole grid cell and a small remainder, so that the
+ * strain of a small triangle and the slide of a contact are known far more finely than a 32-bit coordinate would
+ * allow. [SolverSettings.tolerance] is not used: every step makes all its proposals.
+ *
+ * @param positions where the cloth starts, three coordinates per vertex, m.
+ * @param collider a body the cloth collides with. Its vertices are numbered after the cloth's.
+ * @param network how the network is worked, which changes what a step costs and nothing else to speak of.
+ * @param motion where the collider goes, if that was recorded beforehand: the GPU then moves it by itself. See
+ * [GpuMotion.move].
+ */
+public class GpuSolver internal constructor(
+    private val gpu: Gpu,
+    internal val model: ClothModel,
+    physics: Physics,
+    private val settings: SolverSettings,
+    weights: OptimizerWeights,
+    positions: DoubleArray,
+    private val collider: Collider?,
+    network: NetworkKind,
+    motion: Motion? = null,
+) : AutoCloseable {
+    public constructor(
+        gpu: Gpu,
+        model: ClothModel,
+        physics: Physics,
+        settings: SolverSettings,
+        weights: OptimizerWeights,
+        positions: DoubleArray,
+        collider: Collider? = null,
+    ) : this(gpu, model, physics, settings, weights, positions, collider, NetworkKind.of(weights.width, gpu))
+
+    private val count = model.vertexCount
+    private val bodyPoints = collider?.topology?.vertexCount ?: 0
+
+    /** The cloth's vertices and the collider's, and how many of them the solve moves. */
+    private val points = count + bodyPoints
+    private val solved = if (settings.bodyAsPlanes) count else points
+    private val scene = Scene(gpu)
+    internal val make = Passes(gpu, scene)
+    private var holds = physics.frictionHolds
+
+    /** Whether contacts were last searched by [rest], with nothing recorded since that moves the cloth: the next step need not search. */
+    private var rested = false
+
+    /** Where every vertex is after the steps recorded so far: the cloth's vertices, then the collider's. */
+    internal val positions = gpu.buffer("positions", Points.BYTES * points)
+    internal val candidate = gpu.buffer("candidate", Points.BYTES * points)
+    internal val inertial = gpu.buffer("inertial", Points.BYTES * count)
+    internal val velocity = gpu.buffer("velocity", 12L * count)
+    private val previousVelocity = gpu.buffer("previous velocity", 12L * count)
+    private val pins = gpu.buffer("pins", Points.BYTES * count)
+    internal val wanted = gpu.buffer("wanted", Points.BYTES * points)
+
+    /** Where every vertex was when contacts were last searched. */
+    internal val reference = gpu.buffer("searched from", Points.BYTES * points)
+
+    /** Where every vertex was when the last step began. */
+    internal val before = gpu.buffer("a step ago", Points.BYTES * points)
+    private val firstMoves = gpu.buffer("first moves", 12L * count)
+    private val noBody = gpu.buffer("no body", 4L)
+
+    /** The distance within which possible contacts are listed, m. See [NARROWER]. */
+    private val query = settings.queryRadius * (if (settings.bodyAsPlanes) NARROWER else 1.0)
+    internal val search = GpuSearch(
+        make,
+        model,
+        if (solved == count) CollisionMesh.of(model.topology) else CollisionMesh.of(model.topology, checkNotNull(collider).topology),
+        settings.copy(queryRadius = query),
+        if (solved == count) positions else positions + checkNotNull(collider).current,
+        candidate,
+        inertial,
+        reference,
+    )
+    private val control = search.control
+    internal val optimizer = GpuOptimizer(
+        make,
+        weights,
+        model.pinned,
+        model.graph,
+        control,
+        network,
+        GpuOptimizer.Aim(candidate, inertial, wanted).takeIf { solved == count },
+    )
+    internal val body = collider?.let {
+        GpuBody(
+            make,
+            it,
+            count,
+            candidate,
+            this.positions,
+            before,
+            control,
+            GpuBody.Look(
+                planeReach(physics),
+                settings.bodyAsPlanes,
+            ),
+        )
+    }
+
+    /** Moves the collider as was recorded, instead of [moveCollider]. */
+    internal val motion = motion?.let {
+        check(settings.bodyAsPlanes) { "the solve carries the collider, which its motion would not know of" }
+        GpuMotion(make, it, checkNotNull(body), this.positions, Points.BYTES * count)
+    }
+    private val near = GpuNear(make, search, solved, reference, candidate, sharing = settings.bodyAsPlanes)
+    internal val elastic = GpuElastic(make, model, candidate, near, inertial, this.positions, body, optimizer.gradient)
+    internal val pairs = GpuPairs(
+        make,
+        search,
+        near,
+        this.positions,
+        before,
+        wanted,
+        elastic.pushed ?: optimizer.gradient,
+        early = elastic.pushed != null,
+        // A table that friction does not hold with stays empty, and is made larger should friction start to hold.
+        if (physics.frictionHolds) search.touchRoom(maxOf(physics.clothContactRadius, physics.bodyContactRadius)) else LEAST_HOLDS,
+    )
+
+    /**
+     * How stiffly the cloth's and the collider's triangles and edges push apart, N/m, on top of the collider's push
+     * on each cloth vertex. Zero, as it starts, is off. Takes hold with the next recorded step.
+     */
+    public var pairContactStiffness: Double = 0.0
+        set(value) {
+            field = value
+            scene[SceneValue.PAIR_STIFFNESS] = value
+            scene.write()
+        }
+    private val predict = make.pass(
+        Shaders.PREDICT, "predict", solved, "rrrrrww",
+        this.positions, velocity, previousVelocity, optimizer.pinnedBuffer, pins, inertial, wanted,
+    )
+    private val aim = make.pass(
+        Shaders.AIM, "aim", solved, "rrrrrw",
+        candidate, optimizer.update, inertial, optimizer.pinnedBuffer, body?.pose ?: noBody, wanted,
+    )
+    private val firstMove = make.pass(
+        Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", solved, "rrwwww",
+        wanted, reference, candidate, firstMoves, control, pairs.shares,
+    )
+    private val firstMoveAgain = make.counted(
+        search.allowed, GpuSearch.OVER_POINTS, Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", "rrwwww",
+        wanted, reference, candidate, firstMoves, control, pairs.shares,
+    )
+    private val move = make.pass(
+        Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", solved, "rrwwww",
+        wanted, reference, candidate, optimizer.lastUpdate, control, pairs.shares,
+    )
+    private val finish =
+        make.pass(Shaders.FINISH, "finish", solved, "rwwww", candidate, this.positions, velocity, previousVelocity, control)
+
+    init {
+        require(positions.size == 3 * count) { "${positions.size} coordinates were given for $count vertices" }
+        scene[SceneValue.CLOTH] = count
+        scene[SceneValue.POINTS] = solved
+        scene[SceneValue.FACES] = model.topology.faceCount
+        scene[SceneValue.HINGES] = model.topology.hingeCount
+        scene[SceneValue.STITCHES] = model.stitches.count
+        scene[SceneValue.STAY_GROUPS] = model.stays.groups
+        scene[SceneValue.RUN] = GpuOptimizer.run(count)
+        scene[SceneValue.START] = settings.start.ordinal
+        val reach = settings.gamma * query * HALF
+        scene[SceneValue.REACH] = reach
+        scene[SceneValue.GAMMA] = settings.gamma
+        scene[SceneValue.LOG_REACH] = ln(reach)
+        set(physics)
+        val start = Points.pack(positions)
+        gpu.write(this.positions, start)
+        gpu.write(before, start)
+        collider?.let {
+            gpu.write(this.positions, Points.pack(it.current), offset = Points.BYTES * count)
+            gpu.write(before, Points.pack(it.current), offset = Points.BYTES * count)
+        }
+        gpu.write(pins, start)
+        gpu.write(velocity, FloatArray(3 * count))
+        gpu.write(previousVelocity, FloatArray(3 * count))
+    }
+
+    /** Changes the time step and the forces from the next recorded step on. Stitches pull as [model] now says. */
+    public fun set(physics: Physics) {
+        scene[SceneValue.DT] = physics.dt
+        scene[SceneValue.GRAVITY] = physics.gravity
+        scene[SceneValue.KEEP] = exp(-physics.dampingRate * physics.dt)
+        scene[SceneValue.STITCH_STIFFNESS] = model.stitches.stiffness
+        scene[SceneValue.STITCH_LIMIT] = model.stitches.limit
+        scene[SceneValue.BODY_RADIUS] = physics.bodyContactRadius
+        scene[SceneValue.BODY_STIFFNESS] = physics.bodyContactStiffness
+        scene[SceneValue.BODY_FRICTION] = physics.bodyFriction
+        scene[SceneValue.SLIDE] = physics.frictionSpeed * physics.dt
+        scene[SceneValue.PLANE_REACH] = planeReach(physics)
+        scene[SceneValue.CLOTH_RADIUS] = physics.clothContactRadius
+        scene[SceneValue.CLOTH_STIFFNESS] = physics.clothContactStiffness
+        scene[SceneValue.CLOTH_FRICTION] = physics.clothFriction
+        scene[SceneValue.EDGE_POINT] = physics.edgeEpsilon
+        scene.write()
+        holds = physics.frictionHolds
+    }
+
+    /**
+     * Tells the GPU where the collider goes during the next recorded step, after [Collider.moveTo]. With
+     * [SolverSettings.bodyAsPlanes] also where it is when that step begins, as [Collider.current] has it. Otherwise
+     * the solve carries the collider, and the GPU knows best.
+     */
+    public fun moveCollider() {
+        if (settings.bodyAsPlanes) collider?.let { gpu.write(positions, Points.pack(it.current), offset = Points.BYTES * count) }
+        body?.send()
+    }
+
+    /** Sets how fast every vertex moves, and has moved until now, three numbers each, m/s. */
+    public fun setVelocity(velocity: DoubleArray) {
+        require(velocity.size == 3 * count) { "${velocity.size} numbers were given for $count vertices" }
+        val speeds = FloatArray(3 * count) { velocity[it].toFloat() }
+        gpu.write(this.velocity, speeds)
+        gpu.write(previousVelocity, speeds)
+    }
+
+    /**
+     * Sets where pinned vertices are held from the next recorded step on: three coordinates per vertex of the cloth,
+     * read only for pinned ones.
+     */
+    public fun pin(positions: DoubleArray) {
+        require(positions.size == 3 * count) { "${positions.size} coordinates were given for $count vertices" }
+        gpu.write(pins, Points.pack(positions))
+    }
+
+    /**
+     * Reads where every vertex is once the steps submitted so far have run: three coordinates each, m, the cloth's
+     * vertices and then the collider's. [done] is called with them later, as [Gpu.read] calls back.
+     */
+    public fun read(done: (DoubleArray) -> Unit) {
+        gpu.readInts(positions, Points.SIZE * points) { done(Points.unpack(it)) }
+    }
+
+    /**
+     * Reads what the last search for contacts found, once the steps submitted so far have run. A search that failed
+     * says why, and the cloth has not moved since.
+     */
+    public fun searched(done: (Searched) -> Unit) {
+        // Friction that does not hold has nothing to tell.
+        if (!holds) return search.report(done)
+        together(
+            { search.report(it) },
+            { arrived: (Pair<Int, Int>) -> Unit -> pairs.held { lost, holding -> arrived(lost to holding) } },
+        ) { found, held -> done(found.holding(held.first, held.second)) }
+    }
+
+    /**
+     * Records the forces that stand unbalanced on the cloth as it lies now, with inertia left out: what would still
+     * move it if it were let go from rest. Friction acts as it did over the last step. [readRest] reads them.
+     */
+    public fun rest(encoder: GpuEncoder) {
+        encoder.copy(positions, candidate, positions.bytes)
+        encoder.copy(positions, inertial, inertial.bytes)
+        // The body stands still while rest is judged.
+        if (points > count) encoder.copy(positions, before, Points.BYTES * (points - count), Points.BYTES * count, Points.BYTES * count)
+        search.demand(encoder)
+        search.searchIfAsked(encoder)
+        rested = true
+        evaluate(encoder, atRest = true)
+    }
+
+    /**
+     * Reads the forces [rest] recorded, N, and how fast the cloth moves, m/s: three numbers per cloth vertex each,
+     * which [com.isycat.nedo.sim.RestRule] judges. [done] is called with them later, as [Gpu.read] calls back.
+     */
+    public fun readRest(done: (forces: DoubleArray, velocity: DoubleArray) -> Unit) {
+        together<FloatArray, FloatArray>(
+            { gpu.read(optimizer.gradient, 3 * count, done = it) },
+            { gpu.read(velocity, 3 * count, done = it) },
+        ) { gradient, speeds ->
+            done(DoubleArray(3 * count) { -gradient[it].toDouble() }, DoubleArray(3 * count) { speeds[it].toDouble() })
+        }
+    }
+
+    /**
+     * Records one time step. [proposing] is called with each proposal's number, from zero, when the gradient it starts
+     * from has been recorded and can be copied.
+     */
+    public fun step(encoder: GpuEncoder, proposing: (Int) -> Unit = {}) {
+        encoder.copy(positions, before, positions.bytes)
+        if (!holds) pairs.forget(encoder)
+        predict.run(encoder)
+        encoder.copy(positions, candidate, positions.bytes)
+        body?.begin(encoder)
+        if (search.stale || (!settings.reuseContacts && !rested)) {
+            search.demand(encoder)
+            search.searchIfAsked(encoder)
+        }
+        rested = false
+        // The first guess is reached in as many safe moves as it takes, up to a limit: a move that did not ask for a
+        // search has gone as far as its contacts let it, and the moves after it do not run.
+        advance(encoder)
+        repeat(FIRST_GUESS_MOVES - 1) { search.ifSearched(encoder) { advance(encoder, again = true) { firstMoveAgain.run(encoder) } } }
+        repeat(settings.iterations) {
+            if (near.sharing) evaluateMoved(encoder) else evaluate(encoder)
+            proposing(it)
+            optimizer.propose(encoder)
+            if (!optimizer.aims) aim.run(encoder)
+            advance(encoder, searches = searches(it), patient = settings.bodyAsPlanes) { move.run(encoder) }
+        }
+        if (holds) {
+            body?.keep(encoder)
+            pairs.keep(encoder)
+        }
+        finish.run(encoder)
+        if (settings.bodyAsPlanes) body?.let { encoder.copy(it.pose, positions, it.pose.bytes, toOffset = Points.BYTES * count) }
+    }
+
+    /**
+     * Whether the move of [proposal] may be followed by a search. Where every step searches as it begins, none is owed after
+     * the last: the lists still have every pair that can touch, since no vertex has gone further than they allow for.
+     * A body in the lists is carried on by every proposal. Without one hardly any proposal needs a search, and it can wait.
+     */
+    private fun searches(proposal: Int): Boolean = when {
+        proposal == settings.iterations - 1 -> settings.reuseContacts
+        settings.bodyAsPlanes -> proposal % PATIENCE == 1
+        else -> true
+    }
+
+    /**
+     * Records one move of the candidate toward where it is wanted, as far as is safe, and the search that follows
+     * if a vertex asked for it, or if many did where it is [patient], unless there is to be none.
+     */
+    internal fun advance(
+        encoder: GpuEncoder,
+        again: Boolean = false,
+        searches: Boolean = true,
+        patient: Boolean = false,
+        move: () -> Unit = { firstMove.run(encoder) },
+    ) {
+        pairs.divide(encoder, again)
+        move()
+        if (searches) search.searchIfAsked(encoder, patient)
+    }
+
+    override fun close() {
+        pairs.close()
+        search.close()
+        body?.close()
+        motion?.close()
+        elastic.close()
+        optimizer.close()
+        make.close()
+        scene.close()
+        val buffers = listOf(positions, candidate, inertial, velocity, previousVelocity, pins, wanted, reference, before, firstMoves)
+        (buffers + noBody).forEach { it.close() }
+    }
+
+    private companion object {
+        /**
+         * How many safe moves the first guess may take. The reference and the processor allow eight, but here each has to be
+         * recorded whether or not it is needed. Each goes almost twice the reach, since a search looks ahead (foresee.wgsl):
+         * with a search distance of 6 mm, three go 15 mm. A guess cut short is as safe as a whole one.
+         */
+        const val FIRST_GUESS_MOVES = 3
+
+        /**
+         * How far a search looks, as a share of the settings' search distance, where all that moves on its own way is cloth.
+         * A search ahead of the cloth covers nearly twice the way that the settings count on, so a shorter list lasts as
+         * long. At 8 mm most of the list are parts of one piece a mesh edge apart, which 6 mm leaves out.
+         */
+        const val NARROWER = 0.75
+
+        /** Where a search can wait, every which proposal may be followed by one. */
+        const val PATIENCE = 4
+
+        /** How many places the tables of what friction holds have while it holds nothing: a power of two. */
+        const val LEAST_HOLDS = 64
+
+        /** A vertex may go half of the share gamma of the search distance before the next search. */
+        const val HALF = 0.5
+    }
+}
+
+/**
+ * Asks for two things at once and calls [done] when both are there. One after the other they would take two trips to the
+ * GPU, and the second would see what was handed over meanwhile.
+ */
+private fun <A : Any, B : Any> together(first: ((A) -> Unit) -> Unit, second: ((B) -> Unit) -> Unit, done: (A, B) -> Unit) {
+    var one: A? = null
+    var other: B? = null
+    val arrived = { one?.let { a -> other?.let { b -> done(a, b) } } }
+    first {
+        one = it
+        arrived()
+    }
+    second {
+        other = it
+        arrived()
+    }
+}
+
+/** The collider is looked for within this many contact radii, and never less than this distance, m. */
+private const val PLANE_REACH_RADII = 4.0
+private const val MIN_PLANE_REACH = 0.01
+
+/** The distance within which a cloth vertex looks for the body, as the solver on the processor sets it. */
+private fun planeReach(physics: Physics): Double = maxOf(MIN_PLANE_REACH, PLANE_REACH_RADII * physics.bodyContactRadius)
+
+/**
+ * Records the gradient of the step energy at the candidate being worked out, or [atRest] with friction measured
+ * over the whole of the last step.
+ */
+internal fun GpuSolver.evaluate(encoder: GpuEncoder, atRest: Boolean = false) {
+    pairs.lay(encoder, atRest)
+    body?.look(encoder, atRest)
+    if (pairs.early) pairs.push(encoder, atRest)
+    elastic.evaluate(encoder, atRest)
+    if (!pairs.early) pairs.push(encoder, atRest)
+}
+
+/** As [evaluate], right after a move, with the pairs that it was sifted for. */
+private fun GpuSolver.evaluateMoved(encoder: GpuEncoder) {
+    body?.look(encoder)
+    if (elastic.lays) {
+        elastic.evaluateLaying(encoder)
+    } else {
+        pairs.lay(encoder, moved = true)
+        if (pairs.early) pairs.push(encoder, moved = true)
+        elastic.evaluate(encoder)
+    }
+    if (!pairs.early) pairs.push(encoder, moved = true)
+}
