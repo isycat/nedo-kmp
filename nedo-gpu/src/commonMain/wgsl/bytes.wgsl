@@ -130,3 +130,9 @@ fn middle(lane: u32) {
         narrow(lane, part);
     }
 }
+
+// `dot4I8Packed` by itself: naga names what goes into it once for each time it is used, so where the same four numbers are
+// multiplied by several others the Metal code would not compile.
+fn dotted(a: u32, b: u32) -> i32 {
+    return dot4I8Packed(a, b);
+}

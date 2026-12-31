@@ -63,7 +63,10 @@ fn wrap_move(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let extent = extent_of(p);
-    let across = vec3<f32>(extent.high - extent.low) / scene.spots;
+    let high = extent.high;
+    let low = extent.low;
+    // Named first: naga writes a difference of two members of a struct as Metal code that does not compile.
+    let across = vec3<f32>(high - low) / scene.spots;
     let size = max(across.x, max(across.y, across.z));
     let reach = f32(control[CONTROL_MOVE + FURTHEST]);
     let pad = (extent.far + BOX_MARGINS * margin_at(reach) + BOX_EXTENT * size) * SLACK + BOX_REACH * reach;

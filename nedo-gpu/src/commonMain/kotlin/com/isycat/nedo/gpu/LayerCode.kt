@@ -138,7 +138,7 @@ internal class SharedLayers(
         val weights = (0 until Layers.BLOCK).joinToString("") { "        let ${name}_$it = bytes[block + ${at + it * quarter}u];\n" }
         return weights + vertices.joinToString("") { v ->
             (0 until ByteLayer.STEP / Layers.BLOCK).joinToString("") { q ->
-                val products = (0 until Layers.BLOCK).joinToString { "dot4I8Packed(x${v}_$q, ${name}_$it.${"xyzw"[q]})" }
+                val products = (0 until Layers.BLOCK).joinToString { "dotted(x${v}_$q, ${name}_$it.${"xyzw"[q]})" }
                 "        s${b}_$v += vec4<i32>($products);\n"
             }
         }
