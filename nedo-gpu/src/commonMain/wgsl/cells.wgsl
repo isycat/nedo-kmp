@@ -105,6 +105,8 @@ const CONTROL_FACE_EXTENT: u32 = 8u;
 const CONTROL_EDGE_EXTENT: u32 = 9u;
 // How many vertices were stopped at the edge of what the last search allows, in the move since, or have come to it.
 const CONTROL_STOPPED: u32 = 10u;
+// This bit is set in it when one of them is fast: its velocity takes it further in the step than one search allows.
+const STOPPED_FAST: u32 = 0x80000000u;
 // How much there has been to go through, for whoever wants to compare ways to search: 64s of listed pairs for those that
 // touch and for moves, 64s of pairs measured, and 64s of pairs sorted.
 const CONTROL_WORK: u32 = 11u;

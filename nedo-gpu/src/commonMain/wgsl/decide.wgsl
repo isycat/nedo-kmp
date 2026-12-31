@@ -19,10 +19,17 @@ fn decide() {
 }
 
 // After a proposal's move. The few vertices that a proposal throws beyond the reach of the last search wait there for the
-// next step's, which is as safe, and most of them would have come back. Only when many are stopped is it worth a search.
+// next step's, which is as safe, and most of them would have come back. Only when many are stopped is it worth a search, or
+// when one is fast: it may have been thrown deep into the body, and must be free to come all the way back within the step.
 @compute @workgroup_size(1)
 fn decide_patiently() {
     decide_on(control[CONTROL_STOPPED] > scene.points / FEW);
+}
+
+// After the other proposals' moves.
+@compute @workgroup_size(1)
+fn decide_for_fast() {
+    decide_on(control[CONTROL_STOPPED] >= STOPPED_FAST);
 }
 
 const FEW: u32 = 64u;

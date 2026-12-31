@@ -14,6 +14,9 @@
 // The bits of the share of its way each vertex may go, as divide.wgsl left them. Set back to all of it for the next
 // move.
 @group(0) @binding(6) var<storage, read_write> shares: array<u32>;
+// Where the step's own velocity takes each cloth vertex, and where the step began.
+@group(0) @binding(7) var<storage, read> inertial: array<i32>;
+@group(0) @binding(8) var<storage, read> origin: array<i32>;
 
 // A vertex this close to the edge of the reach, as a share of it, asks for a new search.
 const EDGE_SHARE: f32 = 1e-6;
@@ -40,6 +43,22 @@ fn point(v: u32) -> Point {
     return Point(
         vec3<i32>(candidate[i], candidate[i + 1u], candidate[i + 2u]),
         bitcast<vec3<f32>>(vec3<i32>(candidate[i + 3u], candidate[i + 4u], candidate[i + 5u])),
+    );
+}
+
+fn thrown(v: u32) -> Point {
+    let i = 6u * v;
+    return Point(
+        vec3<i32>(inertial[i], inertial[i + 1u], inertial[i + 2u]),
+        bitcast<vec3<f32>>(vec3<i32>(inertial[i + 3u], inertial[i + 4u], inertial[i + 5u])),
+    );
+}
+
+fn started(v: u32) -> Point {
+    let i = 6u * v;
+    return Point(
+        vec3<i32>(origin[i], origin[i + 1u], origin[i + 2u]),
+        bitcast<vec3<f32>>(vec3<i32>(origin[i + 3u], origin[i + 4u], origin[i + 5u])),
     );
 }
 
@@ -94,5 +113,8 @@ fn commit(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if ((budget < 1.0 || length(o + taken) >= scene.reach * (1.0 - EDGE_SHARE))) {
         atomicAdd(&control[CONTROL_STOPPED], 1u);
+        if (v < scene.cloth && length(way(started(v), thrown(v))) > scene.reach) {
+            atomicOr(&control[CONTROL_STOPPED], STOPPED_FAST);
+        }
     }
 }

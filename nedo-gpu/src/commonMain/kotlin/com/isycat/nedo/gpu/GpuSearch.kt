@@ -24,7 +24,7 @@ import kotlin.math.sqrt
  *
  * @param x where the whole mesh starts, which the grid and the room for pairs are sized by.
  * @param positions where the mesh is: the cloth's vertices, then the body's.
- * @param heading where the cloth's vertices go in the step by their velocities alone.
+ * @param heading the first guess of where the cloth's vertices go in the step, while a search is to look ahead.
  * @param reference where the mesh is searched, which is noted here: the reach of the following moves is measured from
  * it. It lies ahead of [positions], on the way the cloth is heading. See foresee.wgsl.
  */
@@ -158,7 +158,10 @@ internal class GpuSearch(
     private val demand: Pass
     private val decide: Pass
     private val decidePatiently: Pass
+    private val decideForFast: Pass
     private var passes: List<CountedPass>
+    private val foresee: CountedPass
+    private val stand: CountedPass
 
     init {
         val filter = ContactFilter.of(model.topology, settings.filterRings, model.stitches)
@@ -207,6 +210,11 @@ internal class GpuSearch(
         demand = make.pass(deciding, "demand", 1, "www", control, counts, gate)
         decide = make.pass(deciding, "decide", 1, "www", control, counts, gate)
         decidePatiently = make.pass(deciding, "decide_patiently", 1, "www", control, counts, gate)
+        decideForFast = make.pass(deciding, "decide_for_fast", 1, "www", control, counts, gate)
+        fun looking(entry: String) =
+            make.counted(allowed, OVER_POINTS, Shaders.CELLS + Shaders.FORESEE, entry, "rrw", positions, heading, reference)
+        foresee = looking("foresee")
+        stand = looking("stand")
         passes = passes(make)
     }
 
@@ -230,7 +238,6 @@ internal class GpuSearch(
         val measuring = teamwork + Shaders.SPOTS + Shaders.BANDS + Shaders.CLOSEST + Shaders.PAIRS
         val noting = Shaders.CELLS + Shaders.BANDS + Shaders.DRIFT + Shaders.ALLOW + Shaders.FOUND
         return listOf(
-            pass(Shaders.FORESEE, "foresee", OVER_POINTS, "rrw", positions, heading, reference),
             pass(Shaders.SPOTS + Shaders.GRID, "grid_count", OVER_PRIMITIVES, "rrwwww", reference, net, boxes, tally, control, spots),
             pass(scan, "scan_blocks", OVER_CELLS, "rww", tally, cellStarts, sums),
             pass(scan, "scan_starts", OVER_CELLS, "rww", tally, cellStarts, sums),
@@ -242,16 +249,29 @@ internal class GpuSearch(
         )
     }
 
+    /** Whose asking is enough for a search: any vertex's, that of many or of one fast vertex, or only a fast one's. See decide.wgsl. */
+    enum class Ask { ANY, MANY, FAST }
+
     /** Records a search being asked for whatever the cloth did, as at the start of a time step. */
     fun demand(encoder: GpuEncoder) {
         demand.run(encoder)
         stale = false
     }
 
-    /** Records the search that is made if a vertex asked for one, or if many did where the search is [patient]. */
-    fun searchIfAsked(encoder: GpuEncoder, patient: Boolean = false) {
-        (if (patient) decidePatiently else decide).run(encoder)
-        ifSearched(encoder) { for (pass in passes) pass.run(encoder) }
+    /**
+     * Records the search that is made if enough vertices asked for one: see [Ask]. It looks [ahead] of the cloth while that is
+     * on the way its velocity takes it, and otherwise where it is.
+     */
+    fun searchIfAsked(encoder: GpuEncoder, ask: Ask = Ask.ANY, ahead: Boolean = true) {
+        when (ask) {
+            Ask.ANY -> decide
+            Ask.MANY -> decidePatiently
+            Ask.FAST -> decideForFast
+        }.run(encoder)
+        ifSearched(encoder) {
+            (if (ahead) foresee else stand).run(encoder)
+            for (pass in passes) pass.run(encoder)
+        }
     }
 
     /** Records [work] that does nothing unless the last [searchIfAsked] made a search. */

@@ -23,8 +23,8 @@ dependencyResolutionManagement {
 // build.gradle.kts
 kotlin {
     sourceSets.commonMain.dependencies {
-        implementation("com.isycat:nedo-gpu:0.1.0")
-        implementation("com.isycat:nedo-weights:0.1.0")
+        implementation("com.isycat:nedo-gpu:0.1.1")
+        implementation("com.isycat:nedo-weights:0.1.1")
     }
 }
 ```

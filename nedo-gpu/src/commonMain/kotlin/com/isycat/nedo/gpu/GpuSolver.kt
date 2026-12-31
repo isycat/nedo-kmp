@@ -79,7 +79,7 @@ public class GpuSolver internal constructor(
     private val noBody = gpu.buffer("no body", 4L)
 
     /** The distance within which possible contacts are listed, m. See [NARROWER]. */
-    private val query = settings.queryRadius * (if (settings.bodyAsPlanes) NARROWER else 1.0)
+    private val query = settings.queryRadius * (if (settings.bodyAsPlanes && !fine(model, settings.queryRadius)) NARROWER else 1.0)
     internal val search = GpuSearch(
         make,
         model,
@@ -87,7 +87,7 @@ public class GpuSolver internal constructor(
         settings.copy(queryRadius = query),
         if (solved == count) positions else positions + checkNotNull(collider).current,
         candidate,
-        inertial,
+        wanted,
         reference,
     )
     private val control = search.control
@@ -108,6 +108,7 @@ public class GpuSolver internal constructor(
             candidate,
             this.positions,
             before,
+            inertial,
             control,
             GpuBody.Look(
                 planeReach(physics),
@@ -150,21 +151,25 @@ public class GpuSolver internal constructor(
         Shaders.PREDICT, "predict", solved, "rrrrrww",
         this.positions, velocity, previousVelocity, optimizer.pinnedBuffer, pins, inertial, wanted,
     )
+    private val shallow = body?.takeIf { settings.bodyAsPlanes }?.let {
+        val parts = "const PARTS: u32 = ${it.parts}u;\n"
+        make.pass(parts + Shaders.SHALLOW, "shallow", count, "rrrw", this.positions, it.planes, optimizer.pinnedBuffer, wanted)
+    }
     private val aim = make.pass(
         Shaders.AIM, "aim", solved, "rrrrrw",
         candidate, optimizer.update, inertial, optimizer.pinnedBuffer, body?.pose ?: noBody, wanted,
     )
     private val firstMove = make.pass(
-        Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", solved, "rrwwww",
-        wanted, reference, candidate, firstMoves, control, pairs.shares,
+        Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", solved, "rrwwwwrr",
+        wanted, reference, candidate, firstMoves, control, pairs.shares, inertial, before,
     )
     private val firstMoveAgain = make.counted(
-        search.allowed, GpuSearch.OVER_POINTS, Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", "rrwwww",
-        wanted, reference, candidate, firstMoves, control, pairs.shares,
+        search.allowed, GpuSearch.OVER_POINTS, Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", "rrwwwwrr",
+        wanted, reference, candidate, firstMoves, control, pairs.shares, inertial, before,
     )
     private val move = make.pass(
-        Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", solved, "rrwwww",
-        wanted, reference, candidate, optimizer.lastUpdate, control, pairs.shares,
+        Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", solved, "rrwwwwrr",
+        wanted, reference, candidate, optimizer.lastUpdate, control, pairs.shares, inertial, before,
     )
     private val finish =
         make.pass(Shaders.FINISH, "finish", solved, "rwwww", candidate, this.positions, velocity, previousVelocity, control)
@@ -274,7 +279,7 @@ public class GpuSolver internal constructor(
         // The body stands still while rest is judged.
         if (points > count) encoder.copy(positions, before, Points.BYTES * (points - count), Points.BYTES * count, Points.BYTES * count)
         search.demand(encoder)
-        search.searchIfAsked(encoder)
+        search.searchIfAsked(encoder, ahead = false)
         rested = true
         evaluate(encoder, atRest = true)
     }
@@ -302,6 +307,7 @@ public class GpuSolver internal constructor(
         predict.run(encoder)
         encoder.copy(positions, candidate, positions.bytes)
         body?.begin(encoder)
+        shallow?.run(encoder)
         if (search.stale || (!settings.reuseContacts && !rested)) {
             search.demand(encoder)
             search.searchIfAsked(encoder)
@@ -316,7 +322,7 @@ public class GpuSolver internal constructor(
             proposing(it)
             optimizer.propose(encoder)
             if (!optimizer.aims) aim.run(encoder)
-            advance(encoder, searches = searches(it), patient = settings.bodyAsPlanes) { move.run(encoder) }
+            advance(encoder, ask = ask(it), ahead = false) { move.run(encoder) }
         }
         if (holds) {
             body?.keep(encoder)
@@ -327,30 +333,32 @@ public class GpuSolver internal constructor(
     }
 
     /**
-     * Whether the move of [proposal] may be followed by a search. Where every step searches as it begins, none is owed after
+     * Whose asking has the move of [proposal] followed by a search, or null for nobody's. Where every step searches as it begins, none is owed after
      * the last: the lists still have every pair that can touch, since no vertex has gone further than they allow for.
-     * A body in the lists is carried on by every proposal. Without one hardly any proposal needs a search, and it can wait.
+     * A body in the lists is carried on by every proposal. Without one hardly any proposal needs a search, and it can wait,
+     * unless a vertex is fast.
      */
-    private fun searches(proposal: Int): Boolean = when {
-        proposal == settings.iterations - 1 -> settings.reuseContacts
-        settings.bodyAsPlanes -> proposal % PATIENCE == 1
-        else -> true
+    private fun ask(proposal: Int): GpuSearch.Ask? = when {
+        proposal == settings.iterations - 1 && !settings.reuseContacts -> null
+        !settings.bodyAsPlanes -> GpuSearch.Ask.ANY
+        proposal == settings.iterations - 1 || proposal % PATIENCE == 1 -> GpuSearch.Ask.MANY
+        else -> GpuSearch.Ask.FAST
     }
 
     /**
      * Records one move of the candidate toward where it is wanted, as far as is safe, and the search that follows
-     * if a vertex asked for it, or if many did where it is [patient], unless there is to be none.
+     * if [ask] has it, which looks [ahead] of the cloth or not. See [GpuSearch.searchIfAsked].
      */
     internal fun advance(
         encoder: GpuEncoder,
         again: Boolean = false,
-        searches: Boolean = true,
-        patient: Boolean = false,
+        ask: GpuSearch.Ask? = GpuSearch.Ask.ANY,
+        ahead: Boolean = true,
         move: () -> Unit = { firstMove.run(encoder) },
     ) {
         pairs.divide(encoder, again)
         move()
-        if (searches) search.searchIfAsked(encoder, patient)
+        if (ask != null) search.searchIfAsked(encoder, ask, ahead)
     }
 
     override fun close() {
@@ -368,18 +376,49 @@ public class GpuSolver internal constructor(
 
     private companion object {
         /**
-         * How many safe moves the first guess may take. The reference and the processor allow eight, but here each has to be
-         * recorded whether or not it is needed. Each goes almost twice the reach, since a search looks ahead (foresee.wgsl):
-         * with a search distance of 6 mm, three go 15 mm. A guess cut short is as safe as a whole one.
+         * How many safe moves the first guess may take, as the reference and the processor allow. Few are needed as a rule, since
+         * a search looks ahead (foresee.wgsl). A guess cut short is safe, but it holds fast cloth back.
          */
-        const val FIRST_GUESS_MOVES = 3
+        const val FIRST_GUESS_MOVES = 8
 
         /**
          * How far a search looks, as a share of the settings' search distance, where all that moves on its own way is cloth.
          * A search ahead of the cloth covers nearly twice the way that the settings count on, so a shorter list lasts as
-         * long. At 8 mm most of the list are parts of one piece a mesh edge apart, which 6 mm leaves out.
+         * long. At 8 mm most of the list are parts of one piece a mesh edge apart, which 6 mm leaves out. Cloth of a fine
+         * mesh looks the whole distance: see [FINE].
          */
         const val NARROWER = 0.75
+
+        /**
+         * The mesh of a piece is fine where a vertex has less cloth to itself than this many squares of the search
+         * distance. Such cloth, thrown at a body at 3 m/s, stretches and shakes when it is held within the shorter reach:
+         * a grid of 8 mm does at 6 mm, one of 9 mm doesn't.
+         */
+        const val FINE = 1.1
+
+        /** Whether any connected piece of [model] has a fine mesh for the search distance [query]. */
+        fun fine(model: ClothModel, query: Double): Boolean {
+            val faces = model.topology.faces
+            val piece = IntArray(model.vertexCount) { it }
+            fun first(vertex: Int): Int {
+                var at = vertex
+                while (piece[at] != at) {
+                    piece[at] = piece[piece[at]]
+                    at = piece[at]
+                }
+                return at
+            }
+            for (corner in faces.indices) piece[first(faces[corner])] = first(faces[corner - corner % 3])
+            val area = DoubleArray(model.vertexCount)
+            val count = IntArray(model.vertexCount)
+            for (f in 0 until model.topology.faceCount) {
+                val at = first(faces[3 * f])
+                area[at] += model.faceArea[f]
+                count[at]++
+            }
+            // A mesh has about two triangles to a vertex.
+            return area.indices.any { count[it] > 0 && 2 * area[it] / count[it] < FINE * query * query }
+        }
 
         /** Where a search can wait, every which proposal may be followed by one. */
         const val PATIENCE = 4

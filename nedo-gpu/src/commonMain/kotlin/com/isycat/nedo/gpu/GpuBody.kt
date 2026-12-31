@@ -18,6 +18,8 @@ import kotlin.math.sqrt
  * @param positions where the cloth is, and after it the body: what the push is worked out at.
  * @param origin where both were when the step began, which friction measures sliding from.
  * @param before where both were when the last step began, which friction is measured from when rest is judged.
+ * @param heading where the cloth goes in the step by its velocity alone. When the body is looked for once a step, it is
+ * looked for along that way.
  * @param control the numbers the GPU keeps to decide what to do next: a step that met a list with no room keeps
  * nothing. See cells.wgsl.
  * @param look how far from the cloth the body is looked for, and when.
@@ -29,6 +31,7 @@ internal class GpuBody(
     positions: GpuBuffer,
     origin: GpuBuffer,
     before: GpuBuffer,
+    heading: GpuBuffer,
     control: GpuBuffer,
     private val look: Look,
 ) : AutoCloseable {
@@ -89,13 +92,13 @@ internal class GpuBody(
             scan("scan_starts", WORKGROUP * groups(cells, Scan.BLOCK)),
             sort("body_fill"),
         )
-        val finding = names + Shaders.BODY_GRID + Shaders.CLOSEST + Shaders.BODY_PLANES
-        fun find(from: GpuBuffer) = make.pass(
-            finding, "body_planes", clothVertices, "rrrrrrrw",
-            positions, from, pose, mesh, frame, starts, items, planes,
+        fun finding(going: Boolean) = "const GOING: bool = $going;\n" + names + Shaders.BODY_GRID + Shaders.CLOSEST + Shaders.BODY_PLANES
+        fun find(at: GpuBuffer, from: GpuBuffer) = make.pass(
+            finding(going = at === heading), "body_planes", clothVertices, "rrrrrrrw",
+            at, from, pose, mesh, frame, starts, items, planes,
         )
-        find = find(origin)
-        findAtRest = find(before)
+        find = find(if (look.once) heading else positions, origin)
+        findAtRest = find(positions, before)
         hold = make.pass(
             names + Shaders.FRICTION + Shaders.BODY, "body_hold", clothVertices, "rrrwr",
             positions, origin, planes, held, control,

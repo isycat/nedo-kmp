@@ -295,8 +295,37 @@ public class ClothSolver(
         }
         // The collider waits where it is while the cloth takes its first guess.
         carried?.current?.copyInto(proposal, 3 * count)
-        if (carried == null && collider != null && planes != null) collider.planes(candidate, planes, planeReach + collider.stride())
+        if (carried == null && collider != null && planes != null) {
+            // Both the collider and the cloth may go their whole way before the planes are found again.
+            collider.planes(candidate, planes, planeReach + collider.stride() + stride())
+            stayShallow(planes)
+        }
         guess()
+    }
+
+    /** How far the vertex that goes the furthest in the first guess goes, m. */
+    private fun stride(): Double {
+        var furthest = 0.0
+        for (v in 0 until count) {
+            var squared = 0.0
+            for (i in 3 * v until 3 * v + 3) squared += (proposal[i] - candidate[i]) * (proposal[i] - candidate[i])
+            furthest = max(furthest, squared)
+        }
+        return sqrt(furthest)
+    }
+
+    /**
+     * Keeps the first guess of cloth that comes in fast from lying deeper inside the collider than one search lets it come back
+     * from, or it may lack the moves to do so within the step. The reference has no such limit.
+     */
+    private fun stayShallow(planes: BodyPlanes) {
+        val reach = settings.gamma * settings.queryRadius / 2
+        for (plane in 0 until count * planes.parts) {
+            val v = plane / planes.parts
+            val above = (0 until 3).sumOf { (proposal[3 * v + it] - planes.points[3 * plane + it]) * planes.normals[3 * plane + it] }
+            if (above >= -reach || model.pinned[v]) continue
+            for (axis in 0 until 3) proposal[3 * v + axis] -= (above + reach) * planes.normals[3 * plane + axis]
+        }
     }
 
     /** Takes the candidate to the first guess, which is in the proposal. */
