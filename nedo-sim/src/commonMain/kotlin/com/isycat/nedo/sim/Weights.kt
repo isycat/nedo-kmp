@@ -6,12 +6,13 @@ package com.isycat.nedo.sim
  * @property width the size of a vertex's hidden state.
  * @property depth how many message-passing blocks the network has.
  * @property initialScale the step scale a fresh solve starts from, m.
+ * @property tensors the numbers of each tensor, by its name.
  */
 public class OptimizerWeights(
     public val width: Int,
     public val depth: Int,
     public val initialScale: Double,
-    private val tensors: Map<String, FloatArray>,
+    public val tensors: Map<String, FloatArray>,
 ) {
     /** The tensor called [name], which must hold [size] numbers. */
     public fun tensor(name: String, size: Int): FloatArray {

@@ -3,7 +3,7 @@
 Cloth simulation in Kotlin Multiplatform: a port of the
 [Neural Deformable Optimizer (NeDO)](https://github.com/zhojyu/nedo) by Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles
 Macklin and Anka He Chen that needs no CUDA. It computes on the GPU with Vulkan, Metal or WebGPU, on Linux,
-Windows, macOS and in the browser, with the weights the authors published.
+Windows, macOS, on the JVM and in the browser, with the weights the authors published.
 
 This is an independent port. The NeDO authors have no part in it. Their paper is <https://arxiv.org/abs/2612.31513>.
 
@@ -32,6 +32,7 @@ kotlin {
 | Module | What it is |
 | --- | --- |
 | `nedo-gpu` | The solver on the GPU, in WGSL: WebGPU in the browser, Vulkan and Metal through its own copy of wgpu-native, whose symbols are renamed so that it links beside another |
+| `nedo-jvm` | The solver on the GPU for programs on the JVM: see [On the JVM](#on-the-jvm) |
 | `nedo-weights` | The weights the NeDO authors published, for cloth of 5 to 25 N/m at a 1/300 s step |
 | `nedo-sim` | What both build on: the cloth model, step energy, the network, contact, and the solver on the processor in 64-bit floats |
 | `nedo-exact` | Exact arithmetic, used to test that nothing passes through anything |
@@ -57,6 +58,30 @@ simulator.start(Stage(model, Physics(), SolverSettings(iterations = 5), position
 - **At rest or not** is told by `RestRule`, from the forces and speeds `advance` returns.
 
 `ReadmeTest` in `nedo-gpu` is this example in full.
+
+### On the JVM
+
+`nedo-jvm` has the same classes as `nedo-gpu`, in the same package, so the example above runs there as it stands. It comes
+with the first release after 0.1.1.
+
+```kotlin
+dependencies {
+    implementation("com.isycat:nedo-jvm:<version>")
+    implementation("com.isycat:nedo-weights:<version>")
+}
+```
+
+It needs Java 22 or later, on Linux (x64), Windows (x64) or macOS (arm64). The solver is the same native build as on those
+platforms, called through Java's foreign function interface. The jar carries it, so nothing has to be installed. Start
+the program with `--enable-native-access=ALL-UNNAMED`, or Java warns that native code is used.
+
+- **To draw the cloth**, show a `GpuSolver` with a `GpuView`. Its `vertices.segment` is a `MemorySegment` on the very memory the
+  native library writes, and `vertices.address` is where that starts, for a graphics API. Nothing is copied onto the Java heap.
+- **`advance` and `read`** give arrays, as everywhere, which are copies.
+- **What was made on a GPU** is closed with it at the latest. Memory that is gone throws when it is read.
+- **Not there**: programs and buffers of your own on the library's GPU. `Gpu` has only what a simulation needs.
+
+`nedo-native` is the C interface between the two. It is not published, and changes as `nedo-jvm` does.
 
 ## How it works
 
@@ -106,7 +131,7 @@ says where to get: see [Timing](#timing).
 
 ## Build
 
-You need git, JDK 21 and [Rust](https://rustup.rs) with the toolchain named in `gradle/libs.versions.toml`. The first build
+You need git, JDK 21, for `nedo-jvm` also JDK 25, and [Rust](https://rustup.rs) with the toolchain named in `gradle/libs.versions.toml`. The first build
 fetches wgpu-native's source and compiles it once per target.
 
 ```
@@ -121,8 +146,9 @@ rustup target add --toolchain 1.99.1 x86_64-unknown-linux-gnu    # and x86_64-pc
 | --- | --- |
 | `./gradlew lint` | ktlint and detekt on every module |
 | `./gradlew ktlintFormat` | Puts the code in the style `lint` asks for |
-| `./gradlew :nedo-sim:linuxX64Test` | The solver on the processor. Also `mingwX64Test`, `macosArm64Test`, `wasmJsNodeTest` |
+| `./gradlew :nedo-sim:linuxX64Test` | The solver on the processor. Also `mingwX64Test`, `macosArm64Test`, `wasmJsNodeTest`, `jvmTest` |
 | `./gradlew :nedo-gpu:linuxX64Test` | The solver on the GPU, or on Mesa's lavapipe where there is none |
+| `./gradlew :nedo-jvm:test` | The solver on the GPU, called from the JVM. With `NEDO_TIMINGS=1` it also says what the calls cost |
 | `CHROME_BIN=/path/to/chrome ./gradlew :nedo-gpu:wasmJsBrowserTest` | The same in headless Chrome. Without a GPU it takes over half an hour |
 
 To work on the library together with a program that uses it, add `includeBuild("../nedo-kmp")` to that program's

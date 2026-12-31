@@ -32,10 +32,10 @@ jobs:
       matrix:
         include:
           # Mesa's lavapipe computes on the processor where there is no GPU.
-          - { name: Linux, os: ubuntu-24.04, target: LinuxX64, rust: x86_64-unknown-linux-gnu, tests: ':nedo-exact:linuxX64Test :nedo-sim:linuxX64Test :nedo-gpu:linuxX64Test' }
+          - { name: Linux, os: ubuntu-24.04, target: LinuxX64, rust: x86_64-unknown-linux-gnu, tests: ':nedo-exact:linuxX64Test :nedo-sim:linuxX64Test :nedo-gpu:linuxX64Test :nedo-jvm:test' }
           # The machine has no Vulkan, so the GPU tests are built and not run.
-          - { name: Windows, os: windows-latest, target: MingwX64, rust: x86_64-pc-windows-gnu, tests: ':nedo-exact:mingwX64Test :nedo-sim:mingwX64Test :nedo-gpu:linkDebugTestMingwX64' }
-          - { name: macOS, os: macos-15, target: MacosArm64, rust: aarch64-apple-darwin, tests: ':nedo-exact:macosArm64Test :nedo-sim:macosArm64Test :nedo-gpu:macosArm64Test' }
+          - { name: Windows, os: windows-latest, target: MingwX64, rust: x86_64-pc-windows-gnu, tests: ':nedo-exact:mingwX64Test :nedo-sim:mingwX64Test :nedo-gpu:linkDebugTestMingwX64 :nedo-jvm:test --tests *LoadingTest --tests *ParcelTest' }
+          - { name: macOS, os: macos-15, target: MacosArm64, rust: aarch64-apple-darwin, tests: ':nedo-exact:macosArm64Test :nedo-sim:macosArm64Test :nedo-gpu:macosArm64Test :nedo-jvm:test' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -43,10 +43,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # nedo-jvm is compiled and tested with Java 25. Gradle runs on 21, the last one listed, because detekt cannot run on 25.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 21
+          java-version: |
+            25
+            21
           cache: gradle
 
       - name: Cache Kotlin/Native
@@ -86,8 +89,17 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Keep the library for the JVM for publishing
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jvm-${{ matrix.rust }}
+          path: nedo-jvm/build/native/com/isycat/nedo/native/
+          if-no-files-found: error
+          retention-days: 1
+
   web:
-    name: Web and code style
+    name: Web, JVM and code style
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -95,15 +107,18 @@ jobs:
         with:
           persist-credentials: false
 
+      # nedo-jvm is compiled and tested with Java 25. Gradle runs on 21, the last one listed, because detekt cannot run on 25.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 21 # detekt cannot run on 25
+          java-version: |
+            25
+            21
           cache: gradle
 
       # The GPU tests in a browser take over half an hour without a GPU, so here they are only compiled.
       - name: Build and test
-        run: ./gradlew lint :nedo-exact:wasmJsNodeTest :nedo-sim:wasmJsNodeTest :nedo-gpu:compileTestKotlinWasmJs --continue --stacktrace
+        run: ./gradlew lint :nedo-exact:wasmJsNodeTest :nedo-sim:wasmJsNodeTest :nedo-exact:jvmTest :nedo-sim:jvmTest :nedo-gpu:compileTestKotlinWasmJs --continue --stacktrace
 
   publish:
     name: Publish
@@ -125,10 +140,13 @@ jobs:
       - name: Check that the release is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
 
+      # nedo-jvm is compiled and tested with Java 25. Gradle runs on 21, the last one listed, because detekt cannot run on 25.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 21
+          java-version: |
+            25
+            21
           cache: gradle
 
       - name: Cache Kotlin/Native
@@ -149,8 +167,15 @@ jobs:
           mkdir -p nedo-gpu/build/wgpu-native/lib
           for library in prebuilt/wgpu-*; do mv "$library" "nedo-gpu/build/wgpu-native/lib/${library#prebuilt/wgpu-}"; done
 
+      - name: Fetch the libraries for the JVM
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: jvm-*
+          path: native-libraries
+          merge-multiple: true
+
       - name: Build every target
-        run: ./gradlew assemble -PwgpuPrebuilt --stacktrace
+        run: ./gradlew assemble -PwgpuPrebuilt -PnativeLibraries=native-libraries --stacktrace
 
       - name: Publish to repo.isycat.com
         env:
@@ -160,4 +185,4 @@ jobs:
             echo "::error::The ISYCAT_REPO_MASTER_TOKEN secret is not set"
             exit 1
           fi
-          ./gradlew publishAllPublicationsToIsycatRepository -PwgpuPrebuilt "-PpublishVersion=${GITHUB_REF_NAME#release-}"
+          ./gradlew publishAllPublicationsToIsycatRepository -PwgpuPrebuilt -PnativeLibraries=native-libraries "-PpublishVersion=${GITHUB_REF_NAME#release-}"

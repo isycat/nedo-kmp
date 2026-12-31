@@ -20,8 +20,8 @@ complexity:
     # A camera or a grid has as many values as it has.
     constructorThreshold: 10
   TooManyFunctions:
-    # A binding to a browser call is one function each.
-    excludes: ['**/wasmJsMain/**']
+    # A binding to a browser call is one function each, and so is a call of the C interface, or a class that crosses it.
+    excludes: ['**/wasmJsMain/**', '**/nedo/c/*Calls.kt', '**/parcel/Simulated.kt']
     ignorePrivate: true
     ignoreOverridden: true
     # WebGPU's own calls, which the platforms implement.
