@@ -252,7 +252,9 @@ class GpuSolverTest {
         println("a body moved by the GPU is within $body m of one moved by the processor, the cloth within $cloth m")
         byHand.close()
         byItself.close()
-        assertTrue(body < 1e-8, "the bodies are $body m apart")
+        // The recorded poses are 32-bit floats, which lie 6e-8 m apart where a body is half a metre from the origin. Metal reorders
+        // sums, and so may lose that much: measured 4e-8 m there, and less than 1e-8 where sums are taken as written.
+        assertTrue(body < 1e-7, "the bodies are $body m apart")
         assertTrue(cloth < CLOSE, "the sheets are $cloth m apart")
     }
 
