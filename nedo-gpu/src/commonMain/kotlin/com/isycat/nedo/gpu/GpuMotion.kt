@@ -28,6 +28,19 @@ internal class Motion(val poses: FloatArray, private val times: DoubleArray) {
         }.let { sqrt(it) }
     }
 
+    /** How much the speed of the vertex that changes it most changes at each pose, m/s. The body stands still before the first. */
+    private val jolts = DoubleArray(times.size) { pose ->
+        fun speed(after: Int, i: Int) = if (after < 0 ||
+            after > times.size - 2
+        ) {
+            0.0
+        } else {
+            (poses[(after + 1) * size + i].toDouble() - poses[after * size + i]) /
+                (times[after + 1] - times[after])
+        }
+        furthest(DoubleArray(size) { speed(pose, it) - speed(pose - 1, it) })
+    }
+
     init {
         require(poses.size == 3 * vertexCount * times.size) { "${poses.size} coordinates are not ${times.size} poses" }
     }
@@ -47,6 +60,16 @@ internal class Motion(val poses: FloatArray, private val times: DoubleArray) {
             val from = poses[pose * size + it].toDouble()
             if (share == 0.0) from else from + share * (poses[(pose + 1) * size + it] - from)
         }
+    }
+
+    /**
+     * How much further or in which other way any vertex goes from the time [from] to the time [to] than in as long before, m, at
+     * most. Where the speed changes at a pose, both the step that begins there and the one that goes over it may have it.
+     */
+    fun jolt(from: Double, to: Double): Double {
+        val begins = times.first() + from - (to - from) * NEARLY
+        val ends = times.first() + to - (to - from) * (1 - NEARLY)
+        return (to - from) * times.indices.sumOf { if (times[it] > begins && times[it] < ends) jolts[it] else 0.0 }
     }
 
     /** No vertex goes further than this from the time [from] to the time [to], m: exact between two poses. */
@@ -79,7 +102,16 @@ internal class Motion(val poses: FloatArray, private val times: DoubleArray) {
                 )
         }
     }
+
+    private companion object {
+        /** A pose this share of a step early still counts to the step: times are rounded. */
+        const val NEARLY = 0.99
+    }
 }
+
+/** The length of the longest of the [ways], three numbers each. */
+internal fun furthest(ways: DoubleArray): Double =
+    sqrt((ways.indices step 3).maxOfOrNull { ways[it] * ways[it] + ways[it + 1] * ways[it + 1] + ways[it + 2] * ways[it + 2] } ?: 0.0)
 
 /**
  * Moves [body] as [motion] has it, on the GPU, which is given all recorded poses once: O(vertices x poses) memory.
@@ -118,7 +150,7 @@ internal class GpuMotion(
             back.submit()
         }
         place(encoder, to)
-        body.moved(motion.stride(from, to))
+        body.moved(motion.stride(from, to), motion.jolt(from, to))
         now = to
     }
 

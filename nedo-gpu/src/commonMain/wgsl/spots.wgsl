@@ -13,6 +13,15 @@ fn spot_of(p: Point) -> vec4<i32> {
     return vec4<i32>(p.cell * i32(scene.spots * GRID) + vec3<i32>(whole), i32(left.x | (left.y << 10u) | (left.z << 20u)));
 }
 
+// With a vertex's level (room.wgsl) in the two bits that are free: only a search reads it there.
+fn levelled(spot: vec4<i32>, level: u32) -> vec4<i32> {
+    return vec4<i32>(spot.xyz, spot.w | i32(level << 30u));
+}
+
+fn level_of(spot: vec4<i32>) -> u32 {
+    return u32(spot.w) >> 30u;
+}
+
 fn left_over(spot: vec4<i32>) -> vec3<i32> {
     return (vec3<i32>(spot.w) >> vec3<u32>(0u, 10u, 20u)) & vec3<i32>(1023);
 }

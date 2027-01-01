@@ -32,7 +32,12 @@ public class GpuSimulator internal constructor(
     }
 
     override fun start(stage: Stage): Simulation = GpuSimulation(gpu, stage.model.vertexCount, stepsALook) {
-        val kind = network ?: NetworkTrial(gpu, weights, stage.model).fastest().also { network = it }
+        // Which way is the fastest may come out another way next time, and with it the last bits.
+        val kind = network ?: if (stage.settings.exactRepeats) {
+            NetworkKind.of(weights.width, gpu)
+        } else {
+            NetworkTrial(gpu, weights, stage.model).fastest().also { network = it }
+        }
         GpuSolver(gpu, stage.model, stage.physics, stage.settings, weights, stage.positions, stage.collider, kind).also {
             it.pairContactStiffness = stage.pairContactStiffness
         }

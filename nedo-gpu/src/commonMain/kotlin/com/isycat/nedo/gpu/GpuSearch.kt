@@ -26,7 +26,10 @@ import kotlin.math.sqrt
  * @param positions where the mesh is: the cloth's vertices, then the body's.
  * @param heading the first guess of where the cloth's vertices go in the step, while a search is to look ahead.
  * @param reference where the mesh is searched, which is noted here: the reach of the following moves is measured from
- * it. It lies ahead of [positions], on the way the cloth is heading. See foresee.wgsl.
+ * it. It lies ahead of [positions], on the way the cloth is heading. See foresee.wgsl. Behind it lies how much room each vertex
+ * has: see room.wgsl.
+ * @param pace what tells how much room a vertex needs: where its velocity takes it, where the step began, and what is known of all
+ * vertices together, which carried.wgsl describes.
  */
 internal class GpuSearch(
     private val make: Passes,
@@ -37,11 +40,12 @@ internal class GpuSearch(
     private val positions: GpuBuffer,
     private val heading: GpuBuffer,
     private val reference: GpuBuffer,
+    private val pace: List<GpuBuffer>,
 ) : AutoCloseable {
     private val gpu = make.gpu
     private val scene = make.scene
     private val primitives = maxOf(mesh.faceCount + mesh.edgeCount, 1)
-    private val query = settings.queryRadius
+    val query = settings.queryRadius
     private val cloth = Extent(x, mesh, 0, mesh.clothFaceCount, 0, mesh.clothEdgeCount, mesh.clothVertexCount)
     private val body = Extent(
         x,
@@ -135,6 +139,7 @@ internal class GpuSearch(
 
     /** The number of workgroups, one or none, of the single invocation that notes what a search found. */
     private val gate = gpu.buffer("gate", 12L)
+    private val none = gpu.buffer("none", 4L)
     private val once = Allowed(gate) { 1 }
     private val boxes = gpu.buffer("boxes", 20L * primitives)
     private val ends = gpu.buffer("sorted boxes along x", 4L * primitives)
@@ -179,6 +184,7 @@ internal class GpuSearch(
         net = gpu.buffer("net", 4L * at)
         gpu.write(net, lists.fold(header) { all, list -> all + list })
         gpu.write(control, IntArray(CONTROL))
+        gpu.write(none, intArrayOf(0))
         scene[SceneValue.ALL_FACES] = mesh.faceCount
         scene[SceneValue.EDGES] = mesh.clothEdgeCount
         scene[SceneValue.ALL_EDGES] = mesh.edgeCount
@@ -206,13 +212,15 @@ internal class GpuSearch(
         scene[SceneValue.LARGE_FACE_CELL] = TIGHT * (query + faceExtents.last() / 2)
         scene[SceneValue.LARGE_EDGE_CELL] = TIGHT * (query + edgeExtents.last())
 
-        val deciding = "const SEEKERS: u32 = ${seekers}u;\n" + Shaders.CELLS + Shaders.BANDS + Shaders.ALLOW + Shaders.DECIDE
+        val deciding = "const SEEKERS: u32 = ${seekers}u;\n" + Shaders.ROOM + Shaders.CELLS + Shaders.BANDS + Shaders.ALLOW + Shaders.DECIDE
         demand = make.pass(deciding, "demand", 1, "www", control, counts, gate)
         decide = make.pass(deciding, "decide", 1, "www", control, counts, gate)
         decidePatiently = make.pass(deciding, "decide_patiently", 1, "www", control, counts, gate)
         decideForFast = make.pass(deciding, "decide_for_fast", 1, "www", control, counts, gate)
-        fun looking(entry: String) =
-            make.counted(allowed, OVER_POINTS, Shaders.CELLS + Shaders.FORESEE, entry, "rrw", positions, heading, reference)
+        fun looking(entry: String) = make.counted(
+            allowed, OVER_POINTS, Shaders.ROOM + Shaders.CELLS + Shaders.CARRIED + Shaders.FORESEE, entry, "rrwrrr",
+            positions, heading, reference, pace[0], pace[1], pace[2],
+        )
         foresee = looking("foresee")
         stand = looking("stand")
         passes = passes(make)
@@ -231,16 +239,16 @@ internal class GpuSearch(
     /** The passes of one search, on the lists as they are now. */
     private fun passes(make: Passes): List<CountedPass> {
         fun pass(code: String, entry: String, kind: Int, uses: String, vararg buffers: GpuBuffer) =
-            make.counted(allowed, kind, Shaders.CELLS + code, entry, uses, *buffers)
-        val scan = "fn scan_size() -> u32 {\n    return 2u * grid_cells();\n}\n" + Shaders.SCAN
+            make.counted(allowed, kind, Shaders.ROOM + Shaders.CELLS + code, entry, uses, *buffers)
+        val scan = Shaders.GRID_SCAN + Shaders.SCAN
         val teamwork = gpu.teamwork()
         val seek = teamwork + (if (gpu.team > 0) Shaders.SEEK_BY_TEAM else Shaders.SEEK) + Shaders.SEEKERS
         val measuring = teamwork + Shaders.SPOTS + Shaders.BANDS + Shaders.CLOSEST + Shaders.PAIRS
-        val noting = Shaders.CELLS + Shaders.BANDS + Shaders.DRIFT + Shaders.ALLOW + Shaders.FOUND
+        val noting = Shaders.ROOM + Shaders.CELLS + Shaders.BANDS + Shaders.DRIFT + Shaders.ALLOW + Shaders.FOUND
         return listOf(
             pass(Shaders.SPOTS + Shaders.GRID, "grid_count", OVER_PRIMITIVES, "rrwwww", reference, net, boxes, tally, control, spots),
             pass(scan, "scan_blocks", OVER_CELLS, "rww", tally, cellStarts, sums),
-            pass(scan, "scan_starts", OVER_CELLS, "rww", tally, cellStarts, sums),
+            pass(scan, "scan_starts", OVER_CELLS, "rwwr", tally, cellStarts, sums, control),
             pass(Shaders.GRID_FILL, "grid_fill", OVER_PRIMITIVES, "rrwrwww", net, boxes, tally, cellStarts, ends, names, sides),
             pass(seek, "seek", OVER_SEEKERS, "rrrrrww", reference, cellStarts, ends, sides, names, nearBoxes, control),
             pass(measuring, "measure", OVER_STRIDES, "rrrrww", spots, net, names, nearBoxes, foundPairs, control),
@@ -274,6 +282,9 @@ internal class GpuSearch(
         }
     }
 
+    /** Records the last [searchIfAsked] being over: a search recorded next is not made unless what decides about it runs. */
+    fun forget(encoder: GpuEncoder): Unit = encoder.copy(none, gate, Int.SIZE_BYTES.toLong())
+
     /** Records [work] that does nothing unless the last [searchIfAsked] made a search. */
     fun ifSearched(encoder: GpuEncoder, work: () -> Unit): Unit = encoder.onlyIf(gate, work = work)
 
@@ -281,9 +292,11 @@ internal class GpuSearch(
      * Where the GPU does not size its own work, fits the length of the passes over the lists to what [report] last
      * read. When the lists become shorter, the next step starts with a search, so that none holds more than the passes over
      * it reach. Steps recorded before keep the length they have.
+     *
+     * When that happens depends on when the answer arrives, so a run that is to repeat exactly does without.
      */
     fun fit() {
-        if (gpu.sizesItsOwnWork || last[CONTROL_SEARCHES] == 0) return
+        if (gpu.sizesItsOwnWork || make.exact || last[CONTROL_SEARCHES] == 0) return
         val pairs = fitted(pairLimit, maxOf(last[CONTROL_VERTEX_PAIRS], last[CONTROL_EDGE_PAIRS]), pairRoom)
         val candidates = fitted(candidateLimit, maxOf(last[CONTROL_VERTEX_CANDIDATES], last[CONTROL_EDGE_CANDIDATES]), candidateRoom)
         if (pairs == pairLimit && candidates == candidateLimit) return
@@ -334,6 +347,12 @@ internal class GpuSearch(
         return null
     }
 
+    /** Whether any cloth was fast in the last step that [report] has read of. See finish.wgsl. */
+    val wasFast: Boolean get() = last[CONTROL_FAST] > 0 && last[CONTROL_FAST] >= last[CONTROL_STEPS]
+
+    /** How many steps before the end of the last one that [report] has read of cloth was last hit fast, or null if it never was. See shallow.wgsl. */
+    val sinceHit: Int? get() = last[CONTROL_HIT].takeIf { it > 0 }?.let { last[CONTROL_STEPS] - it }
+
     /** Reads what the last search found, once the steps submitted so far have run. */
     fun report(done: (Searched) -> Unit) {
         gpu.readInts(control, CONTROL_READ) { numbers ->
@@ -362,7 +381,7 @@ internal class GpuSearch(
     }
 
     override fun close() {
-        val buffers = listOf(control, counts, gate, vertexPairs, edgePairs, net, boxes, ends, sides, tally, cellStarts, sums) +
+        val buffers = listOf(control, counts, gate, none, vertexPairs, edgePairs, net, boxes, ends, sides, tally, cellStarts, sums) +
             listOf(nearBoxes, foundPairs, names, spots)
         buffers.forEach { it.close() }
     }
@@ -434,8 +453,8 @@ internal class GpuSearch(
 
     companion object {
         /** Numbers in the control buffer, how many of them [report] reads, and where some are. See cells.wgsl. */
-        const val CONTROL = 112
-        const val CONTROL_READ = 10
+        const val CONTROL = 113
+        const val CONTROL_READ = 113
         const val CONTROL_FULL = 1
         const val CONTROL_VERTEX_PAIRS = 2
         const val CONTROL_EDGE_PAIRS = 3
@@ -443,6 +462,8 @@ internal class GpuSearch(
         const val CONTROL_VERTEX_CANDIDATES = 5
         const val CONTROL_STEPS = 6
         const val CONTROL_EDGE_CANDIDATES = 7
+        const val CONTROL_FAST = 15
+        const val CONTROL_HIT = 112
 
         /** The bit of the number that says a search failed which says that the lists of pairs had no room. See found.wgsl. */
         const val PAIRS_FULL = 2

@@ -19,9 +19,12 @@ public enum class Start {
 }
 
 /**
- * How a step is solved. The defaults are the NeDO reference's.
+ * How a step is solved. The defaults are the NeDO reference's, except [hitIterations], which it does not have.
  *
  * @property iterations how many proposals the optimizer makes in one time step, at most.
+ * @property hitIterations how many proposals the GPU makes in a time step in which cloth is hit fast or still flies from it, since
+ * that takes more of them to settle. No more than [iterations], as in the reference, never makes any more: compare with the
+ * reference at zero. A body that is not only planes waits for the cloth in its way, and needs more of them to catch up.
  * @property tolerance a time step asks for no more proposals once the largest force left on any vertex is below
  * this, N. Zero, as in the reference, always makes all of them.
  * @property queryRadius the distance within which primitives are listed as possible contacts, m. A vertex may move
@@ -35,7 +38,11 @@ public enum class Start {
  * @property bodyAsPlanes whether the body is only the plane nearest each vertex when the step begins, as in `Solver`
  * of the NeDO reference: the body is then where it is going from the start of the step, and its triangles are not
  * among the possible contacts. Otherwise, as in the reference's `JointBody`, the planes are found again for every
- * proposal, and the body's triangles and the cloth's are kept from crossing.
+ * proposal, and the body's triangles and the cloth's are kept from crossing. As planes the body costs less, and suits fine cloth
+ * on a fast body. It may poke through triangles of the cloth that are large beside it, and does not suit tight garments.
+ * @property exactRepeats whether the same run on the same GPU, browser and driver ends the same to the last bit. A GPU adds up
+ * the forces on a vertex in another order every time, and sums of floats depend on that order. With this they are added in an
+ * order that does not matter. The processor always repeats itself. Another GPU still differs in the last bits.
  */
 public data class SolverSettings(
     val iterations: Int = 30,
@@ -47,6 +54,8 @@ public data class SolverSettings(
     val tolerance: Double = 0.0,
     val reuseContacts: Boolean = false,
     val bodyAsPlanes: Boolean = false,
+    val exactRepeats: Boolean = false,
+    val hitIterations: Int = if (bodyAsPlanes) 15 else 60,
 )
 
 /** The moving state of a piece of cloth: where it is and how fast it goes. */

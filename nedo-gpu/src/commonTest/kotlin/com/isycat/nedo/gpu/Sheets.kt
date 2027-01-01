@@ -2,7 +2,10 @@ package com.isycat.nedo.gpu
 
 import com.isycat.nedo.sim.Collider
 import com.isycat.nedo.sim.Physics
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlin.math.sqrt
+import kotlin.test.assertEquals
 
 /** Small scenes that tests of contact share. */
 internal object Sheets {
@@ -27,24 +30,24 @@ internal object Sheets {
         return Collider(positions, faces.toIntArray())
     }
 
-    /** Two sheets of [LAYER] vertices a side, 1 cm apart, as one cloth: the second lies [gap] above the first, half a cell aside. */
-    fun layers(gap: Double): Pair<DoubleArray, IntArray> {
-        val each = LAYER * LAYER
+    /** Two sheets of [LAYER] vertices a side unless [side] says otherwise, 1 cm apart, as one cloth: the second lies [gap] above the first, half a cell aside. */
+    fun layers(gap: Double, side: Int = LAYER): Pair<DoubleArray, IntArray> {
+        val each = side * side
         val positions = DoubleArray(6 * each) {
             val v = it / 3 % each
             val upper = it / 3 >= each
             when (it % 3) {
-                0 -> 0.02 + 0.01 * (v % LAYER) + (if (upper) 0.005 else 0.0)
+                0 -> 0.02 + 0.01 * (v % side) + (if (upper) 0.005 else 0.0)
                 1 -> 1.0 + (if (upper) gap else 0.0)
-                else -> 0.02 + 0.01 * (v / LAYER) + (if (upper) 0.005 else 0.0)
+                else -> 0.02 + 0.01 * (v / side) + (if (upper) 0.005 else 0.0)
             }
         }
         val faces = ArrayList<Int>()
         for (layer in 0 until 2) {
-            for (row in 0 until LAYER - 1) {
-                for (column in 0 until LAYER - 1) {
-                    val v = layer * each + row * LAYER + column
-                    faces.addAll(listOf(v, v + 1, v + LAYER, v + 1, v + LAYER + 1, v + LAYER))
+            for (row in 0 until side - 1) {
+                for (column in 0 until side - 1) {
+                    val v = layer * each + row * side + column
+                    faces.addAll(listOf(v, v + 1, v + side, v + 1, v + side + 1, v + side))
                 }
             }
         }
@@ -61,5 +64,19 @@ internal object Sheets {
         val depth = sqrt(weight * physics.clothContactRadius / physics.clothContactStiffness)
         val sheets = layers(physics.clothContactRadius - depth)
         return Triple(sheets.first, sheets.second, 1.0 - (physics.bodyContactRadius - depth))
+    }
+}
+
+/** Takes one step, over again when a list had no room and was given it, and says what was searched and how often lists grew. */
+internal suspend fun GpuSolver.take(gpu: Gpu, proposing: (GpuEncoder) -> Unit = {}): Pair<Searched, Int> {
+    var grown = 0
+    while (true) {
+        val encoder = gpu.encoder()
+        step(encoder) { proposing(encoder) }
+        encoder.submit()
+        val found = suspendCoroutine { waiting -> searched { waiting.resume(it) } }
+        if (found.failure == null) return found to grown
+        assertEquals(null, makeRoom(found, 1))
+        grown++
     }
 }

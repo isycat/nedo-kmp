@@ -1,5 +1,5 @@
 // Takes each vertex toward where it is wanted: the share of the way that the planes between it and its neighbours
-// allow, and no further than the scene's reach from where contacts were last searched. A vertex that is stopped at
+// allow, and no further than its reach (room.wgsl) from where contacts were last searched. A vertex that is stopped at
 // that reach, or has come to its edge, asks for a new search, which decide.wgsl grants. One stopped by a plane does not.
 //
 // The last step of Planar Divide and Truncate, as `Truncation.apply` on the processor: ported from
@@ -21,6 +21,9 @@
 // A vertex this close to the edge of the reach, as a share of it, asks for a new search.
 const EDGE_SHARE: f32 = 1e-6;
 const SMALL: f32 = 1e-30;
+
+// Number 1, read once for the workgroup: on Direct3D 12 Chrome makes an atomic read into a write, which all have to take turns at.
+var<workgroup> full: u32;
 
 fn goal(v: u32) -> Point {
     let i = 6u * v;
@@ -76,6 +79,10 @@ fn put_candidate(v: u32, p: Point) {
 @compute @workgroup_size(64)
 fn commit(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = id.x;
+    if (v % 64u == 0u) {
+        full = atomicLoad(&control[1]);
+    }
+    let failed = workgroupUniformLoad(&full) != 0u;
     if (v >= scene.points) {
         return;
     }
@@ -89,18 +96,18 @@ fn commit(@builtin(global_invocation_id) id: vec3<u32>) {
     let o = way(searched(v), x);
     let d = way(x, goal(v)) * bitcast<f32>(shares[v]);
     shares[v] = bitcast<u32>(1.0);
+    let reach = scene.reach + extra_room(u32(reference[level_at(v)]));
     let a = dot(d, d);
     var budget = 1.0;
-    if (a > 0.0 && length(o + d) > scene.reach) {
+    if (a > 0.0 && length(o + d) > reach) {
         // Where the move leaves the sphere around the last search: the stable root of a quadratic.
         let b = 2.0 * dot(o, d);
-        let c = dot(o, o) - scene.reach * scene.reach;
+        let c = dot(o, o) - reach * reach;
         let root = sqrt(max(b * b - 4.0 * a * c, 0.0));
         budget = clamp(select((-b + root) / max(2.0 * a, SMALL), -2.0 * c / max(b + root, SMALL), b >= 0.0), 0.0, 1.0);
     }
     // Where a search could not list every contact, nothing is known to be safe, and nothing moves: the step is
     // taken again once there is room, from everything as it was.
-    let failed = atomicLoad(&control[1]) != 0u;
     if (failed) {
         return;
     }
@@ -111,7 +118,7 @@ fn commit(@builtin(global_invocation_id) id: vec3<u32>) {
         moved[3u * v + 1u] = taken.y;
         moved[3u * v + 2u] = taken.z;
     }
-    if ((budget < 1.0 || length(o + taken) >= scene.reach * (1.0 - EDGE_SHARE))) {
+    if ((budget < 1.0 || length(o + taken) >= reach * (1.0 - EDGE_SHARE))) {
         atomicAdd(&control[CONTROL_STOPPED], 1u);
         if (v < scene.cloth && length(way(started(v), thrown(v))) > scene.reach) {
             atomicOr(&control[CONTROL_STOPPED], STOPPED_FAST);

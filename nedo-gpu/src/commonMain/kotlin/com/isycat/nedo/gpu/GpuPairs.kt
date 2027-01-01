@@ -38,6 +38,13 @@ internal class GpuPairs(
 
     /** For each vertex, the bits of the share of its way it may go in the move being worked out. */
     val shares: GpuBuffer = gpu.buffer("shares", 4L * search.mesh.vertexCount)
+
+    /** Where the pushes are added up in whole numbers although they are not [early], and the pass that then adds them [into] the gradient. */
+    private val late: GpuBuffer? = if (make.exact && !early) gpu.buffer("late pushes", into.bytes / FORCE * PUSH) else null
+    private val settle = late?.let {
+        val code = Shaders.STEP_OF_PUSH + Shaders.TAKE_PUSHES + Shaders.SETTLE
+        make.pass(code, "settle", (into.bytes / FORCE).toInt(), "ww", it, into)
+    }
     private var tables = tables(places)
 
     /** Which table holds what pairs had given when the step being recorded began. */
@@ -69,14 +76,14 @@ internal class GpuPairs(
         val laySpots = near.layingSpots(origin)
         private val sifting = near.touching()
         private val adding = when {
-            early -> Shaders.STEP_OF_PUSH + Shaders.SUM_IN_STEPS
-            gpu.addsFloats -> Shaders.SUM
+            early || late != null -> Shaders.STEP_OF_PUSH + Shaders.SUM_IN_STEPS
+            make.addsFloats -> Shaders.SUM
             else -> Shaders.SUM_BY_EXCHANGE
         }
-        val push = tables.map { sifting + touching(adding + Shaders.PUSH, "push", it, into) }
+        val push = tables.map { sifting + touching(adding + Shaders.PUSH, "push", it, late ?: into) }
 
         /** As [push], for the pairs the last move was sifted for. */
-        val pushSifted = tables.map { touching(adding + Shaders.PUSH, "push", it, into, ofMove = true) }
+        val pushSifted = tables.map { touching(adding + Shaders.PUSH, "push", it, late ?: into, ofMove = true) }
         val keep = tables.indices.map {
             if (near.sharing) {
                 listOf(laySpots, touching(Shaders.PUT + Shaders.KEEP, "keep", tables[it], tables[1 - it], ofMove = true))
@@ -124,6 +131,7 @@ internal class GpuPairs(
      */
     fun push(encoder: GpuEncoder, atRest: Boolean = false, moved: Boolean = false) {
         if (moved) passes.pushSifted[now].run(encoder) else passes.push[if (atRest) 1 - now else now].forEach { it.run(encoder) }
+        settle?.run(encoder)
     }
 
     /** Records what each pair has given by the end of the step being carried over to the next. */
@@ -201,12 +209,16 @@ internal class GpuPairs(
         if (again) passes.divideAgain.forEach { it.run(encoder) } else passes.divide.forEach { it.run(encoder) }
     }
 
-    override fun close(): Unit = (tables + shares + near).forEach { it.close() }
+    override fun close(): Unit = (tables + shares + near + listOfNotNull(late)).forEach { it.close() }
 
     companion object {
         /** Tables are made larger when more than one place in this many is taken, and are then a quarter full. */
         const val FULLEST = 2
         private const val FILL = 4
+
+        /** Bytes a vertex takes in the gradient, and in the sum of its pushes in whole numbers. See sum_in_steps.wgsl. */
+        private const val FORCE = 12L
+        const val PUSH = 24L
 
         /** Numbers per place of a table and in front of the places, and the first number of a free place. See holds.wgsl. */
         private const val HOLD = 5

@@ -46,6 +46,14 @@ fn note(number: u32, value: u32) {
     }
 }
 
+// How far vertex v, now at x, has drifted, less its extra room (room.wgsl): the pairs it is in were listed by how far apart they
+// were less that.
+fn drift_of(v: u32, x: Point) -> vec3<f32> {
+    let gone = way(searched(v), x);
+    let extra = extra_room(u32(reference[level_at(v)]));
+    return gone * max(1.0 - extra / max(length(gone), TINY), 0.0);
+}
+
 fn note_drift(gone: vec3<f32>) {
     note(0u, finely(length(gone)));
     for (var axis = 0u; axis < 3u; axis++) {
@@ -91,7 +99,7 @@ fn lay_touch(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
         spots[v] = spot;
         moves[v] = vec4<f32>(way(other_point(v), x), 0.0);
         put_bounds(v, spot, 0.0, 1u);
-        note_drift(way(searched(v), x));
+        note_drift(drift_of(v, x));
     }
     hand_on(CONTROL_TOUCH, lane);
 }
@@ -118,7 +126,10 @@ fn lay_move(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
         spots[v] = spot;
         moves[v] = vec4<f32>(going, reach);
         put_bounds(v, spot, (far + BOX_MARGINS * margin_at(reach)) * SLACK + BOX_REACH * reach, u32(far > 0.0));
-        note_drift(way(searched(v), x));
+        // The way there lies between where the vertex is and where it is wanted, so no pair comes nearer during the move than its
+        // two sides have drifted at one end or the other.
+        note_drift(drift_of(v, x));
+        note_drift(drift_of(v, other_point(v)));
         note(LONGEST, finely(far));
         note(FURTHEST, u32(ceil(reach)));
     }

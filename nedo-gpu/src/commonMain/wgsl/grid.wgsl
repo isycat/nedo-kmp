@@ -29,6 +29,10 @@ fn ends(low: i32, high: i32) -> u32 {
     return (u32(low) & 0xffffu) | (u32(high - low) << 16u);
 }
 
+fn level(v: u32) -> u32 {
+    return u32(positions[level_at(v)]);
+}
+
 // Notes the box of primitive p and takes a place in its cell.
 fn place(p: u32, low: vec3<i32>, high: vec3<i32>) {
     let is_edge = p >= scene.all_faces;
@@ -56,18 +60,23 @@ fn place(p: u32, low: vec3<i32>, high: vec3<i32>) {
 fn grid_count(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = numbered(id);
     if (p < scene.points) {
-        spots[p] = spot_of(point(p));
+        spots[p] = levelled(spot_of(point(p)), level(p));
     }
     if (p < scene.all_faces) {
         let corners = net[NET_FACES] + 3u * p;
         let a = point(net[corners]);
         let b = point(net[corners + 1u]);
         let c = point(net[corners + 2u]);
-        place(p, min(units_below(a), min(units_below(b), units_below(c))), max(units_above(a), max(units_above(b), units_above(c))));
+        let extra = extra_units(max(level(net[corners]), max(level(net[corners + 1u]), level(net[corners + 2u]))));
+        place(
+            p, min(units_below(a), min(units_below(b), units_below(c))) - vec3<i32>(extra),
+            max(units_above(a), max(units_above(b), units_above(c))) + vec3<i32>(extra),
+        );
     } else if (p < scene.all_faces + scene.all_edges) {
         let at = net[NET_EDGES] + 2u * (p - scene.all_faces);
         let a = point(net[at]);
         let b = point(net[at + 1u]);
-        place(p, min(units_below(a), units_below(b)), max(units_above(a), units_above(b)));
+        let extra = vec3<i32>(extra_units(max(level(net[at]), level(net[at + 1u]))));
+        place(p, min(units_below(a), units_below(b)) - extra, max(units_above(a), units_above(b)) + extra);
     }
 }

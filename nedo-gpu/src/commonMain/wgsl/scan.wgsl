@@ -2,7 +2,8 @@
 // last holds the sum of them all. Two passes: each workgroup adds up a block of BLOCK counts, and then goes through its
 // block again and writes the starts, with what all blocks before it came to.
 //
-// A program that starts with this text says how many counts there are, a multiple of four, as `fn scan_size() -> u32`.
+// A program that starts with this text says how many counts there are, a multiple of four, as `fn scan_size() -> u32`, and as
+// `fn beside() -> vec3<u32>` what else to write after the sum of them all.
 @group(0) @binding(1) var<storage, read> tally: array<vec4<u32>>;
 @group(0) @binding(2) var<storage, read_write> starts: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read_write> sums: array<u32>;
@@ -77,7 +78,7 @@ fn scan_starts(@builtin(workgroup_id) block: vec3<u32>, @builtin(local_invocatio
     workgroupBarrier();
     running += atomicLoad(&blocks_before);
     if (lane == LANES - 1u && block.x == (scan_size() - 1u) / BLOCK) {
-        starts[scan_size() / 4u] = vec4<u32>(running + mine);
+        starts[scan_size() / 4u] = vec4<u32>(running + mine, beside());
     }
     if (4u * first >= scan_size()) {
         return;

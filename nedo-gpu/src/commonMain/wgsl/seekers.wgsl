@@ -7,6 +7,7 @@
 // program has `look_for`, which lets some invocations of a workgroup look for one seeker: see seek_by_team.wgsl and seek.wgsl.
 // SEEKERS seekers share a workgroup, since a GPU holds fewer small workgroups at once than it has room for.
 @group(0) @binding(1) var<storage, read> positions: array<vec2<i32>>;
+// After the last start, the largest extents: see grid_scan.wgsl.
 @group(0) @binding(2) var<storage, read> starts: array<u32>;
 // The boxes in the order of their cells: see grid_fill.wgsl.
 @group(0) @binding(3) var<storage, read> ends: array<u32>;
@@ -22,6 +23,11 @@ fn point(v: u32) -> Point {
     let middle = positions[3u * v + 1u];
     let last = positions[3u * v + 2u];
     return Point(vec3<i32>(first, middle.x), bitcast<vec3<f32>>(vec3<i32>(middle.y, last)));
+}
+
+fn level(v: u32) -> u32 {
+    let at = level_at(v);
+    return u32(positions[at / 2u][at % 2u]);
 }
 
 // Who looks: its name in the pairs it finds, the count its pairs are numbered by, its vertices, twice the same for a
@@ -152,12 +158,14 @@ fn is_near(seeker: Seeker, at: u32) -> bool {
 
 // The seeker and the grid that vertex v looks through.
 fn vertex_seeker(v: u32) -> Seeker {
-    let x = point(min(v, scene.points - 1u));
-    return seeker_of(v, CONTROL_VERTEX_CANDIDATES, vec2<u32>(v), v < scene.cloth, units_below(x), units_above(x), 0u);
+    let there = min(v, scene.points - 1u);
+    let x = point(there);
+    let extra = vec3<i32>(extra_units(level(there)));
+    return seeker_of(v, CONTROL_VERTEX_CANDIDATES, vec2<u32>(v), v < scene.cloth, units_below(x) - extra, units_above(x) + extra, 0u);
 }
 
 fn face_grid() -> Grid {
-    return Grid(0u, face_sizes(0u), face_sizes(1u), f32(atomicLoad(&control[CONTROL_FACE_EXTENT])) * UNIT, scene.large_face_cell);
+    return Grid(0u, face_sizes(0u), face_sizes(1u), f32(starts[2u * grid_cells() + 1u]) * UNIT, scene.large_face_cell);
 }
 
 // The same for the edge at a place in the order of cells. Edges look in that order, and only at those after them, so that
@@ -166,15 +174,16 @@ fn edge_seeker(at: u32) -> Seeker {
     let edge = names[min(at, scene.all_faces + scene.all_edges - 1u)];
     let a = point(edge.x);
     let b = point(edge.y);
+    let extra = vec3<i32>(extra_units(max(level(edge.x), level(edge.y))));
     return seeker_of(
         at, CONTROL_EDGE_CANDIDATES, edge.xy, edge.z < scene.edges,
-        min(units_below(a), units_below(b)), max(units_above(a), units_above(b)), at + 1u,
+        min(units_below(a), units_below(b)) - extra, max(units_above(a), units_above(b)) + extra, at + 1u,
     );
 }
 
 fn edge_grid() -> Grid {
     return Grid(
-        grid_cells(), edge_sizes(0u), edge_sizes(1u), f32(atomicLoad(&control[CONTROL_EDGE_EXTENT])) * UNIT, scene.large_edge_cell,
+        grid_cells(), edge_sizes(0u), edge_sizes(1u), f32(starts[2u * grid_cells() + 2u]) * UNIT, scene.large_edge_cell,
     );
 }
 

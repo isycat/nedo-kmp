@@ -75,6 +75,21 @@ internal class GpuOptimizer(
         gpu.write(state, FloatArray(STATE) { if (it < 3) initialLogScale else 0f })
     }
 
+    /** Bytes of what the optimizer remembers from one time step to the next: [lastGradient], [lastUpdate] and the step scale. */
+    val remembered: Long get() = lastGradient.bytes + lastUpdate.bytes + SCALE
+
+    /** What it remembers before the first step, as [recall] takes it. */
+    fun nothing(): FloatArray = FloatArray(6 * count + 3) { if (it < 6 * count) 0f else initialLogScale }
+
+    /** Has the optimizer remember what lies [offset] bytes into [kept], where finish.wgsl put it after a time step. */
+    fun recall(kept: GpuBuffer, offset: Long) {
+        val encoder = gpu.encoder()
+        encoder.copy(kept, lastGradient, lastGradient.bytes, fromOffset = offset)
+        encoder.copy(kept, lastUpdate, lastUpdate.bytes, fromOffset = offset + lastGradient.bytes)
+        encoder.copy(kept, state, SCALE, fromOffset = offset + lastGradient.bytes + lastUpdate.bytes)
+        encoder.submit()
+    }
+
     override fun close() {
         network.close()
         listOf(gradient, update, lastUpdate, state, lastGradient, pinnedBuffer).forEach { it.close() }
@@ -100,6 +115,9 @@ internal class GpuOptimizer(
 
         /** Numbers in the optimizer's state in front of the sum of the network's states. */
         const val STATE = 8
+
+        /** Bytes of the step scale. */
+        private const val SCALE = 12L
 
         /** The least the logarithm of the step scale can be. */
         const val MIN_LOG_SCALE = -20.0

@@ -125,7 +125,7 @@ fn sift_move(@builtin(global_invocation_id) id: vec3<u32>, me: Lane) {
         let is_known = longest < u32(FINE);
         if ((longest > 0u || TOUCHING_TOO) && atomicLoad(&control[CONTROL_FULL]) == 0u) {
             let reach = f32(atomicLoad(&control[CONTROL_MOVE + FURTHEST]));
-            let nearer = drifted(CONTROL_MOVE) + 2.0 * f32(longest) / FINE;
+            let nearer = drifted(CONTROL_MOVE);
             var meets = nearer * 1.001 + 68.0 * margin_at(reach) + BOX_REACH * reach;
             if (TOUCHING_TOO) {
                 meets = max(meets, (touch_radius() + nearer) * 1.001 + 0.00006);

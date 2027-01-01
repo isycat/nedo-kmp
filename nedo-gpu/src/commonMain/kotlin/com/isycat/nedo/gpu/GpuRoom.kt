@@ -7,15 +7,22 @@ package com.isycat.nedo.gpu
  * more than half full. Each costs O(its size), and growing by a factor keeps the cost of all of it within a
  * constant times the largest.
  *
- * A step that met a failed search has moved nothing and left the optimizer's memory and what friction holds as
- * they were, so taking it again once there is room is taking it for the first time.
+ * A step that met a failed search has moved nothing and left what friction holds as it was, and the optimizer is given back
+ * what it remembered before, so taking it again once there is room is taking it for the first time.
  *
  * @param found what [GpuSolver.searched] read after the last steps recorded.
  * @param failed how many of the steps recorded met a list with no room, and so were not taken.
  * @return why this GPU can not hold what is needed, or null when the cloth may go on.
  */
 internal fun GpuSolver.makeRoom(found: Searched, failed: Int): String? {
-    if (found.failure != null) return search.grow().also { if (it == null) pairs.retake(failed) }
+    if (found.failure != null) {
+        return search.grow().also {
+            if (it == null) {
+                pairs.retake(failed)
+                optimizer.recall(previousVelocity, previousVelocity.bytes - optimizer.remembered)
+            }
+        }
+    }
     search.fit()
     return if (hasRoom(found)) null else pairs.grow(found.holding + found.forgotten, again = found.forgotten > 0)
 }

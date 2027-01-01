@@ -7,6 +7,8 @@
 @group(0) @binding(5) var<storage, read> pins: array<i32>;
 @group(0) @binding(6) var<storage, read_write> inertial: array<i32>;
 @group(0) @binding(7) var<storage, read_write> wanted: array<i32>;
+// What carry.wgsl adds up, which starts from zero.
+@group(0) @binding(8) var<storage, read_write> carried: array<i32>;
 
 fn started(v: u32) -> Point {
     let i = 6u * v;
@@ -51,6 +53,9 @@ fn predict(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = id.x;
     if (v >= scene.points) {
         return;
+    }
+    if (v < arrayLength(&carried)) {
+        carried[v] = 0;
     }
     let before = started(v);
     if (v >= scene.cloth) {

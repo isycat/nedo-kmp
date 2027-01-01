@@ -218,8 +218,16 @@ internal fun Gpu.teamwork(): String = lane() + if (team > 0) "const TEAM: u32 = 
 internal fun Gpu.lane(): String = "struct Lane {\n    @builtin(local_invocation_index) index: u32,\n" +
     (if (team > 0) "    @builtin(subgroup_invocation_id) number: u32,\n    @builtin(subgroup_id) team: u32,\n" else "") + "}\n"
 
-/** Makes the passes of one scene. Every program gets the scene's numbers and the shared functions in front. */
-internal class Passes(val gpu: Gpu, val scene: Scene) : AutoCloseable {
+/**
+ * Makes the passes of one scene. Every program gets the scene's numbers and the shared functions in front.
+ *
+ * @param exact whether a run is to repeat to the last bit. Sums of floats differ with the order they are added in, which on a GPU
+ * is another every time, so then nothing is added atomically but whole numbers.
+ */
+internal class Passes(val gpu: Gpu, val scene: Scene, val exact: Boolean = false) : AutoCloseable {
+    /** Whether programs may add floats atomically. */
+    val addsFloats: Boolean = gpu.addsFloats && !exact
+
     private val bindings = ArrayList<GpuBindings>()
 
     /**

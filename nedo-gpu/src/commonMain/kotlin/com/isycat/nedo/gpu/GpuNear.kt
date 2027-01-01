@@ -80,7 +80,8 @@ internal class GpuNear(
 
     /** A pass over [items] items, or over as many as the GPU allows the [kind] when there is one. */
     private fun over(kind: Int?, items: Int, code: String, entry: String, uses: String, vararg buffers: GpuBuffer): Recorded {
-        val whole = "const TOUCHING_TOO: bool = $sharing;\n" + Shaders.CELLS + Shaders.SPOTS + Shaders.MARGINS + Shaders.DRIFT + code
+        val whole =
+            "const TOUCHING_TOO: bool = $sharing;\n" + Shaders.ROOM + Shaders.CELLS + Shaders.SPOTS + Shaders.MARGINS + Shaders.DRIFT + code
         return if (kind == null) {
             make.pass(whole, entry, items, uses, *buffers)
         } else {

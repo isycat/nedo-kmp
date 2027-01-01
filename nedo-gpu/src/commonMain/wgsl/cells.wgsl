@@ -62,6 +62,11 @@ fn units_above(p: Point) -> vec3<i32> {
     return p.cell * 128 + vec3<i32>(ceil(p.rest * UNITS));
 }
 
+// The extra room of a level (room.wgsl) in the same units, rounded up: boxes are grown by it.
+fn extra_units(level: u32) -> i32 {
+    return i32(ceil(extra_room(level) * UNITS));
+}
+
 // Where the lists of the whole mesh start in `net`: the cloth's primitives first, then the body's.
 const NET_FACES: u32 = 0u;
 const NET_EDGES: u32 = 1u;
@@ -110,6 +115,7 @@ const STOPPED_FAST: u32 = 0x80000000u;
 // How much there has been to go through, for whoever wants to compare ways to search: 64s of listed pairs for those that
 // touch and for moves, 64s of pairs measured, and 64s of pairs sorted.
 const CONTROL_WORK: u32 = 11u;
+// The sixteenth: the last step after which any cloth was fast. See finish.wgsl.
 
 // For each distance band of the pairs of a vertex and a triangle, and then of the pairs of edges, how many pairs its
 // list holds up to the end of that band. See bands.wgsl.

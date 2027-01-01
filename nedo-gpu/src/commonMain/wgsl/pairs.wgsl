@@ -119,7 +119,7 @@ fn edge_edge_apart(first: u32, second: u32) -> u32 {
 // Says that a candidate is no pair.
 const NONE: vec2<u32> = vec2<u32>(0xffffffffu);
 
-// A pair whose primitives stand `apart` in the mesh and lie `distance` from each other.
+// A pair whose primitives stand `apart` in the mesh and lie `distance` from each other, less the extra room of both (room.wgsl).
 fn pair_of(first: u32, second: u32, apart: u32, distance: f32) -> vec2<u32> {
     if (apart == 0u) {
         return NONE;
@@ -141,19 +141,21 @@ fn vertex_pair(candidate: vec2<u32>) -> vec2<u32> {
     let normal = cross(ab, ac);
     let size = dot(normal, normal);
     let height = dot(normal, a);
-    if (size > 1e-4 * dot(ab, ab) * dot(ac, ac) && height * height > 1.001 * scene.query * scene.query * size) {
+    let extra = extra_room(level_of(x)) + extra_room(max(level_of(spots[face.x]), max(level_of(spots[face.y]), level_of(spots[face.z]))));
+    let within = scene.query + extra;
+    if (size > 1e-4 * dot(ab, ab) * dot(ac, ac) && height * height > 1.001 * within * within * size) {
         return NONE;
     }
     let nearest = closest_on_triangle(vec3<f32>(), a, b, c);
     let squared = dot(nearest.offset, nearest.offset);
-    if (squared >= scene.query * scene.query) {
+    if (squared >= within * within) {
         return NONE;
     }
     var apart = 2u;
     if (v < scene.cloth && face.w < scene.faces && may_be_near(v, face.xyz)) {
         apart = vertex_face_apart(v, face.w);
     }
-    return pair_of(v, face.w, apart, sqrt(squared));
+    return pair_of(v, face.w, apart, sqrt(squared) - extra);
 }
 
 fn edge_pair(candidate: vec2<u32>) -> vec2<u32> {
@@ -168,7 +170,9 @@ fn edge_pair(candidate: vec2<u32>) -> vec2<u32> {
     let d = between(p, spots[second.y]);
     let gap = edges_apart(vec3<f32>(), q, c, d, closest_between_edges(vec3<f32>(), q, c, d, POINT_SIZE));
     let squared = dot(gap, gap);
-    if (squared >= scene.query * scene.query) {
+    let extra = extra_room(max(level_of(p), level_of(spots[first.y]))) + extra_room(max(level_of(spots[second.x]), level_of(spots[second.y])));
+    let within = scene.query + extra;
+    if (squared >= within * within) {
         return NONE;
     }
     var apart = 2u;
@@ -176,7 +180,7 @@ fn edge_pair(candidate: vec2<u32>) -> vec2<u32> {
     if (second.z < scene.edges && is_marked(first.w, second.xy) && is_marked(second.w, first.xy)) {
         apart = edge_edge_apart(first.z, second.z);
     }
-    return pair_of(first.z, second.z, apart, sqrt(squared));
+    return pair_of(first.z, second.z, apart, sqrt(squared) - extra);
 }
 
 // How many pairs with boxes near each other to measure, and the number of the workgroup.

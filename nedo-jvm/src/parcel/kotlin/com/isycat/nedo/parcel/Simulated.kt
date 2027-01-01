@@ -54,6 +54,8 @@ internal fun Packer.add(settings: SolverSettings) {
     add(settings.selfContact)
     add(settings.reuseContacts)
     add(settings.bodyAsPlanes)
+    add(settings.exactRepeats)
+    add(settings.hitIterations)
 }
 
 internal fun Unpacker.settings(): SolverSettings = SolverSettings(
@@ -66,6 +68,8 @@ internal fun Unpacker.settings(): SolverSettings = SolverSettings(
     selfContact = boolean(),
     reuseContacts = boolean(),
     bodyAsPlanes = boolean(),
+    exactRepeats = boolean(),
+    hitIterations = int(),
 )
 
 internal fun Packer.add(model: ClothModel) {

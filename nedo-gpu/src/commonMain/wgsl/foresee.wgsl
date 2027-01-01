@@ -6,6 +6,11 @@
 // The first guess of where the step takes each cloth vertex, which is about where its own velocity does.
 @group(0) @binding(2) var<storage, read> wanted: array<i32>;
 @group(0) @binding(3) var<storage, read_write> reference: array<i32>;
+// Where the step's own velocity takes each cloth vertex, and where the step began.
+@group(0) @binding(4) var<storage, read> inertial: array<i32>;
+@group(0) @binding(5) var<storage, read> origin: array<i32>;
+// See carry.wgsl.
+@group(0) @binding(6) var<storage, read> carried: array<i32>;
 
 // The share of the reach that a vertex may be behind the point it is looked for at.
 const LEAD: f32 = 0.95;
@@ -26,7 +31,38 @@ fn guessed(v: u32) -> Point {
     );
 }
 
+fn thrown(v: u32) -> Point {
+    let i = 6u * v;
+    return Point(
+        vec3<i32>(inertial[i], inertial[i + 1u], inertial[i + 2u]),
+        bitcast<vec3<f32>>(vec3<i32>(inertial[i + 3u], inertial[i + 4u], inertial[i + 5u])),
+    );
+}
+
+fn started(v: u32) -> Point {
+    let i = 6u * v;
+    return Point(
+        vec3<i32>(origin[i], origin[i + 1u], origin[i + 2u]),
+        bitcast<vec3<f32>>(vec3<i32>(origin[i + 3u], origin[i + 4u], origin[i + 5u])),
+    );
+}
+
+fn summed(number: u32) -> i32 {
+    return carried[number];
+}
+
+// The least level that lets the vertex go on at its velocity for as many steps as the search is to last.
+fn level(v: u32) -> i32 {
+    if (v >= scene.cloth) {
+        return 0;
+    }
+    let steps = steps_to_last();
+    let shares = f32(steps) * length(way(started(v), thrown(v)) - along()) / scene.reach;
+    return min(i32(ceil(log2(max(shares, 1.0)))), i32(LEVELS) - 1);
+}
+
 fn put_reference(v: u32, p: Point) {
+    reference[level_at(v)] = level(v);
     let i = 6u * v;
     let bits = bitcast<vec3<i32>>(p.rest);
     reference[i] = p.cell.x;

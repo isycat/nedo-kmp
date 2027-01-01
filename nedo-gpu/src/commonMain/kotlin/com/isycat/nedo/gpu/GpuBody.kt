@@ -72,6 +72,12 @@ internal class GpuBody(
     /** Whether the body has moved since its triangles were last sorted. */
     private var unsorted = true
 
+    /** How far each vertex goes along each axis in the step recorded last, m. */
+    private val way = DoubleArray(collider.next.size)
+
+    /** Where the body was last told to go. */
+    private var sent = collider.next
+
     init {
         gpu.write(mesh, lists.numbers)
         gpu.write(held, FloatArray(3 * clothVertices * collider.parts))
@@ -82,7 +88,8 @@ internal class GpuBody(
         val names = "const PARTS: u32 = ${collider.parts}u;\nconst BODY_CELLS_LOG: u32 = ${cellsLog}u;\n" +
             "const BODY_FACE_COUNT: u32 = ${topology.faceCount}u;\nconst BODY_BALLS: u32 = ${BALL * topology.faceCount}u;\n" + lists.names
         val sorting = names + Shaders.BODY_GRID + Shaders.BODY_SORT
-        val scanning = "fn scan_size() -> u32 {\n    return ${cells}u;\n}\n" + Shaders.SCAN
+        val scanning =
+            "fn scan_size() -> u32 {\n    return ${cells}u;\n}\nfn beside() -> vec3<u32> {\n    return vec3<u32>();\n}\n" + Shaders.SCAN
         fun sort(entry: String) = make.pass(sorting, entry, topology.faceCount, "rrrwrw", pose, mesh, frame, tally, starts, items)
         fun scan(entry: String, count: Int) = make.pass(scanning, entry, count, "rww", tally, starts, sums)
         // The second sort takes the counts back to zero.
@@ -132,14 +139,35 @@ internal class GpuBody(
         }
     }
 
+    /** How far the body goes at most in the step recorded next, m. */
+    var stride = 0.0
+        private set
+
+    private var jolt = 0.0
+
+    /**
+     * How much further or in which other way any vertex of the body goes in the step being recorded than in the one before, m. Asked
+     * again before the body is told to move, there is none.
+     */
+    fun jolt(): Double = jolt.also { jolt = 0.0 }
+
     /** Sends the body's pose to the GPU. Call it after the body is told to move. */
     fun send() {
         gpu.write(pose, Points.pack(collider.next))
-        moved(collider.stride())
+        // A body that the solve carries starts from where that has it, which is where it was told to go unless cloth held it back.
+        val from = if (look.once) collider.current else sent
+        val change = DoubleArray(way.size) {
+            val goes = collider.next[it] - from[it]
+            (goes - way[it]).also { _ -> way[it] = goes }
+        }
+        sent = collider.next.copyOf()
+        moved(furthest(way), furthest(change))
     }
 
-    /** Says that [pose] is another now, no vertex of it further than [stride] from where the step begins, m. */
-    fun moved(stride: Double) {
+    /** Says that [pose] is another now, no vertex of it further than [stride] from where the step begins, m, and how much of a [jolt] that is. */
+    fun moved(stride: Double, jolt: Double) {
+        this.stride = stride
+        this.jolt = jolt
         // The cloth may stay where it is while the body goes its whole way.
         val within = if (look.once) look.reach + stride else look.reach
         gpu.write(frame, floatArrayOf(within.toFloat(), (2 * within + meanEdge).toFloat()))

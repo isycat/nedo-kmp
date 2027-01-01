@@ -141,6 +141,7 @@ class ExampleScene {
         println(
             "EXAMPLE steps ${untimed + 1} to $steps in $all: ${all / timed} a step, ${recording / timed} of it recording, " +
                 "${(found.searches - before).toDouble() / timed} searches a step, " +
+                "${residual.recorded.toDouble() / steps} proposals a step recorded in all, " +
                 "at last ${found.vertexPairs} vertex pairs and ${found.edgePairs} edge pairs",
         )
         val work = gpu.ints(solver.search.control, GpuSearch.CONTROL)
@@ -298,11 +299,18 @@ private class Residual(private val gpu: Gpu, example: Example) : AutoCloseable {
     private val numbers = 3 * example.model.vertexCount
     private val proposals = example.plan.solver.iterations
     private val copies = gpu.buffer("gradients", 8L * numbers * proposals)
+    private val places = gpu.buffer("places", 2L * 4 * numbers * proposals)
+
+    /** How many proposals were recorded, those too that the GPU may leave out. */
+    var recorded = 0
+        private set
 
     suspend fun record(solver: GpuSolver, step: Int, encoder: GpuEncoder) {
         val watched = every > 0 && step % every == 0
         solver.step(encoder) {
-            if (watched) {
+            recorded++
+            if (watched && it < proposals) {
+                encoder.copy(solver.candidate, places, 8L * numbers, toOffset = 8L * numbers * it)
                 encoder.copy(solver.optimizer.gradient, copies, 4L * numbers, toOffset = 4L * numbers * it)
                 solver.evaluate(encoder)
                 encoder.copy(solver.optimizer.gradient, copies, 4L * numbers, toOffset = 4L * numbers * (proposals + it))
@@ -317,9 +325,40 @@ private class Residual(private val gpu: Gpu, example: Example) : AutoCloseable {
                 lengths[p]
         }
         println("EXAMPLE residual at step $step: ${lengths.joinToString(" ")}, sifted anew ${apart.joinToString(" ")} apart")
+        val vertices = numbers / 3
+        val passed = Points.unpack(suspendCoroutine { waiting -> gpu.readInts(places, 2 * numbers * proposals) { waiting.resume(it) } })
+        val last = suspendCoroutine { waiting -> solver.read { waiting.resume(it) } }
+
+        fun spread(what: String, length: (Int) -> Double) {
+            val all = DoubleArray(vertices, length).also { it.sort() }
+            println("EXAMPLE $what: " + listOf(0.5, 0.99, 0.999, 1.0).joinToString(" ") { all[((vertices - 1) * it).toInt()].toString() })
+        }
+        for (p in 0 until proposals) {
+            fun way(v: Int, to: (Int) -> Double) = 1000 * sqrt((3 * v until 3 * v + 3).sumOf { (to(it) - passed[p * numbers + it]) pow 2 })
+            spread("step $step before proposal $p, forces, mN") { v ->
+                1000 * sqrt((3 * v until 3 * v + 3).sumOf { all[p * numbers + it].toDouble() pow 2 })
+            }
+            spread("step $step proposal $p moves, mm") { v ->
+                way(v) {
+                    if (p + 1 <
+                        proposals
+                    ) {
+                        passed[(p + 1) * numbers + it]
+                    } else {
+                        last[it]
+                    }
+                }
+            }
+            spread("step $step before proposal $p from the end, mm") { v -> way(v) { last[it] } }
+        }
     }
 
-    override fun close(): Unit = copies.close()
+    private infix fun Double.pow(power: Int): Double = (1..power).fold(1.0) { product, _ -> product * this }
+
+    override fun close() {
+        copies.close()
+        places.close()
+    }
 }
 
 /** An example scene with its cloth's vertices in the order the reference puts them in. */
@@ -423,6 +462,8 @@ private class ExamplePlan(private val values: Map<String, String>, val folder: S
         check("body_motion" !in values && "body_motion.mode" !in values) { "the scene's body moves with the cloth, which is not run here" }
         usual.copy(
             iterations = setting("NEDO_ITERATIONS")?.toInt() ?: number("solver.iterations", usual.iterations.toDouble()).toInt(),
+            // The reference makes no more proposals after a fast hit, and these scenes are compared with it.
+            hitIterations = setting("NEDO_HIT_ITERATIONS")?.toInt() ?: 0,
             queryRadius = number("solver.query_radius", usual.queryRadius),
             filterRings = number("solver.filter_rings", usual.filterRings.toDouble()).toInt(),
             gamma = number("solver.dat_gamma", usual.gamma),

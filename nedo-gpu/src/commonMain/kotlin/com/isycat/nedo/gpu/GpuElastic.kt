@@ -20,7 +20,7 @@ import com.isycat.nedo.sim.ClothModel
  * @param gradient where the gradient is written, three numbers per cloth vertex.
  */
 internal class GpuElastic(
-    make: Passes,
+    private val make: Passes,
     model: ClothModel,
     positions: GpuBuffer,
     near: GpuNear,
@@ -74,7 +74,7 @@ internal class GpuElastic(
     private val nothing = gpu.buffer("no body", 32L)
 
     /** The mass of every vertex, and where the pulls on corners are written down first, those too: see gather.wgsl. */
-    private val mass: GpuBuffer = if (gpu.addsFloats) {
+    private val mass: GpuBuffer = if (make.addsFloats) {
         floats("mass", model.vertexCount) { model.mass[it] }
     } else {
         corners(topology.faces + topology.hinges + stitches.indices, model.mass)
@@ -85,7 +85,7 @@ internal class GpuElastic(
      * where they are added to it after. See sum_in_steps.wgsl.
      */
     val pushed: GpuBuffer? =
-        if (!gpu.addsFloats && gpu.buffersAtOnce >= TO_TAKE_PUSHES) gpu.buffer("pushes", 12L * model.vertexCount) else null
+        if (!make.addsFloats && gpu.buffersAtOnce >= TO_TAKE_PUSHES) gpu.buffer("pushes", GpuPairs.PUSH * model.vertexCount) else null
     private val stay: Pass
     private val alone: Pass
     private val aloneAtRest: Pass
@@ -107,8 +107,8 @@ internal class GpuElastic(
         stayMembers = ints("stay members", first + members)
         stay = make.shared(Shaders.STAY, "stay", held.groups, "rwr", positions, stays, stayMembers)
         val pushing = "const PARTS: u32 = ${body?.parts ?: 0}u;\n" + Shaders.FRICTION +
-            (if (gpu.addsFloats) Shaders.OWN_MASS else Shaders.GATHER) +
-            (if (pushed == null) Shaders.PUSH_LATER else Shaders.STEP_OF_PUSH + Shaders.PUSHED) + Shaders.ALONE
+            (if (make.addsFloats) Shaders.OWN_MASS else Shaders.GATHER) +
+            (if (pushed == null) Shaders.PUSH_LATER else Shaders.STEP_OF_PUSH + Shaders.PUSHED + Shaders.TAKE_PUSHES) + Shaders.ALONE
         val planes = body?.planes ?: nothing
         fun alone(held: GpuBuffer?) = if (pushed == null) {
             make.pass(
@@ -123,7 +123,7 @@ internal class GpuElastic(
         }
         alone = alone(body?.held)
         aloneAtRest = alone(body?.heldBefore)
-        aloneLaying = if (gpu.addsFloats && gpu.buffersAtOnce >= TO_LAY && near.sharing) {
+        aloneLaying = if (make.addsFloats && gpu.buffersAtOnce >= TO_LAY && near.sharing) {
             make.pass(
                 Shaders.SPOTS + pushing + Shaders.LAY_NOW, "alone", model.vertexCount, "rrrrwrrwrw",
                 positions, inertial, mass, stays, near.moves, planes, body?.held ?: nothing, gradient, origin, near.spots,
@@ -131,8 +131,8 @@ internal class GpuElastic(
         } else {
             null
         }
-        val give = if (gpu.addsFloats) Shaders.SUM + Shaders.GIVE_NOW else Shaders.GIVE_LATER
-        val into = if (gpu.addsFloats) gradient else mass
+        val give = if (make.addsFloats) Shaders.SUM + Shaders.GIVE_NOW else Shaders.GIVE_LATER
+        val into = if (make.addsFloats) gradient else mass
         pulls = listOf(
             make.pass(
                 Shaders.SPOTS + give + Shaders.ELASTIC,
@@ -155,7 +155,7 @@ internal class GpuElastic(
     fun evaluate(encoder: GpuEncoder, atRest: Boolean = false) {
         stay.run(encoder)
         val own = if (atRest) aloneAtRest else alone
-        for (pass in if (gpu.addsFloats) listOf(own) + pulls else pulls + own) pass.run(encoder)
+        for (pass in if (make.addsFloats) listOf(own) + pulls else pulls + own) pass.run(encoder)
     }
 
     /** As [evaluate], for positions that have not been laid out: that is done on the way. */

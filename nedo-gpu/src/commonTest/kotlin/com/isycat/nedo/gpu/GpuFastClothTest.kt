@@ -38,34 +38,16 @@ class GpuFastClothTest {
 
     @Test
     fun aBallThatDartsThroughSheetsAndStopsDeadStaysOutOfThem(): GpuTestResult = gpuTest { gpu ->
-        val (flat, faces) = sheets(side = 13, spacing = 0.02)
-        // Stood on their side, in the ball's way.
-        val rest = DoubleArray(flat.size) {
-            flat[
-                if (it % 3 == 0) {
-                    it + 1
-                } else if (it % 3 == 1) {
-                    it - 1
-                } else {
-                    it
-                },
-            ]
-        }
-        // Turned about, so that the triangles still face the same way as the sheets.
-        val turned = IntArray(faces.size) { faces[if (it % 3 == 0) it else it - it % 3 + 3 - it % 3] }
         // At 8 m/s the ball goes a third of its size in a step, and the sheets, which hold each other up, can't all make way in time.
         for ((speed, deepest) in listOf(3.0 to DEEPEST, 8.0 to 0.02)) {
-            val far = 0.12
-            run(
-                gpu,
-                "a ball at $speed m/s",
-                Scene(rest, rest, turned, DoubleArray(rest.size)) { time ->
-                    val gone = speed * time
-                    if (gone < far) gone else maxOf(0.0, 2 * far - gone)
-                },
-                deepest,
-            )
+            run(gpu, "a ball at $speed m/s", dart(speed), deepest)
         }
+    }
+
+    /** A body that the solve carries waits for the cloth in its way, and few proposals leave it far behind. The ball is back after nine steps. */
+    @Test
+    fun clothMakesWayInTimeForAFastBallThatTheSolveCarries(): GpuTestResult = gpuTest { gpu ->
+        run(gpu, "a ball at 8 m/s, carried", dart(8.0), settings = SolverSettings(iterations = 5), steps = 2 * HIT_STEPS)
     }
 
     @Test
@@ -90,6 +72,54 @@ class GpuFastClothTest {
         run(gpu, "a tube let go", Scene(tube(0.9 * RADIUS), tube(1.5 * RADIUS), faces.toIntArray(), DoubleArray(3 * around * high)))
     }
 
+    /** How a ball at 8 m/s throws sheets about takes more proposals to work out than the usual few, and one at 1 m/s doesn't. */
+    @Test
+    fun aStepWithAFastHitTakesMoreProposals(): GpuTestResult = gpuTest { gpu ->
+        val exact = settings.copy(exactRepeats = true, hitIterations = 0)
+        val more = exact.copy(hitIterations = settings.hitIterations)
+        val slow = listOf(exact, more).map { run(gpu, "a ball at 1 m/s", dart(1.0), settings = it) }
+        assertTrue(slow[0].contentEquals(slow[1]), "a slow hit took more proposals")
+        val solved = run(gpu, "a ball at 8 m/s, solved", dart(8.0), 0.02, settings = exact.copy(iterations = 30), steps = HIT_STEPS)
+        val (few, enough) = listOf(exact, more).map { with ->
+            val x =
+                run(
+                    gpu,
+                    "a ball at 8 m/s, up to ${maxOf(with.iterations, with.hitIterations)} proposals",
+                    dart(8.0),
+                    0.02,
+                    settings = with,
+                    steps = HIT_STEPS,
+                )
+            x.indices.step(3).map { v -> sqrt((v until v + 3).sumOf { (x[it] - solved[it]) * (x[it] - solved[it]) }) }.average()
+        }
+        println("a ball at 8 m/s: ${1000 * few} mm from the solved run with 5 proposals, ${1000 * enough} mm with up to 15")
+        assertTrue(enough < 0.75 * few, "more proposals ended ${1000 * enough} mm from the solved run, and few ${1000 * few} mm")
+    }
+
+    /** Sheets stood on their side in the way of a ball that darts through them at [speed], m/s, and stops dead where it began. */
+    private fun dart(speed: Double): Scene {
+        val (flat, faces) = sheets(side = 13, spacing = 0.02)
+        // Stood on their side, in the ball's way.
+        val rest = DoubleArray(flat.size) {
+            flat[
+                if (it % 3 == 0) {
+                    it + 1
+                } else if (it % 3 == 1) {
+                    it - 1
+                } else {
+                    it
+                },
+            ]
+        }
+        // Turned about, so that the triangles still face the same way as the sheets.
+        val turned = IntArray(faces.size) { faces[if (it % 3 == 0) it else it - it % 3 + 3 - it % 3] }
+        val far = 0.12
+        return Scene(rest, rest, turned, DoubleArray(rest.size)) { time ->
+            val gone = speed * time
+            if (gone < far) gone else maxOf(0.0, 2 * far - gone)
+        }
+    }
+
     /** Cloth of the shape [rest] that starts at [start] with [velocity], and a ball that is [path] along x at each time. */
     private class Scene(
         val rest: DoubleArray,
@@ -99,13 +129,21 @@ class GpuFastClothTest {
         val path: (Double) -> Double = { 0.0 },
     )
 
-    private suspend fun run(gpu: Gpu, name: String, scene: Scene, allowed: Double = DEEPEST, longest: Double = LONGEST) {
+    private suspend fun run(
+        gpu: Gpu,
+        name: String,
+        scene: Scene,
+        allowed: Double = DEEPEST,
+        longest: Double = LONGEST,
+        settings: SolverSettings = this.settings,
+        steps: Int = STEPS,
+    ): DoubleArray {
         val model = ClothModel.ofRestMesh(scene.rest, scene.faces)
         val collider = Ball.collider()
         val still = collider.next.copyOf()
-        fun place(collider: Collider, step: Int) {
+        fun ball(step: Int): DoubleArray {
             val along = scene.path(step * physics.dt)
-            collider.moveTo(DoubleArray(still.size) { still[it] + if (it % 3 == 0) along else 0.0 })
+            return DoubleArray(still.size) { still[it] + if (it % 3 == 0) along else 0.0 }
         }
 
         fun inside(x: DoubleArray, step: Int): Double {
@@ -118,24 +156,25 @@ class GpuFastClothTest {
 
         val solver = GpuSolver(gpu, model, physics, settings, PublishedWeights.load(), scene.start, collider)
         solver.setVelocity(scene.velocity)
+        var x = scene.start
         var deepest = 0.0
         var stretched = 1.0
-        for (step in 1..STEPS) {
-            place(collider, step)
+        var grown = 0
+        for (step in 1..steps) {
+            collider.moveTo(ball(step - 1), ball(step))
             solver.moveCollider()
-            val encoder = gpu.encoder()
-            solver.step(encoder)
-            encoder.submit()
-            val found = suspendCoroutine { waiting -> solver.searched { waiting.resume(it) } }
-            assertTrue(found.failure == null, "$name: ${found.failure}")
-            val x = suspendCoroutine { waiting -> solver.read { waiting.resume(it) } }
+            grown += solver.take(gpu).second
+            x = suspendCoroutine { waiting -> solver.read { waiting.resume(it) } }
             deepest = maxOf(deepest, inside(x, step))
             stretched = maxOf(stretched, stretch(x, scene.rest, model.topology.edges))
         }
         solver.close()
-        println("$name: at most ${1000 * deepest} mm inside the ball, one edge in a hundred at $stretched times its length")
+        println(
+            "$name: at most ${1000 * deepest} mm inside the ball, one edge in a hundred at $stretched times its length, lists grown $grown times",
+        )
         assertTrue(deepest < allowed, "$name went ${1000 * deepest} mm into the ball")
         assertTrue(stretched < longest, "$name: one edge in a hundred was stretched to $stretched times its length")
+        return x
     }
 
     /** What one edge in a hundred is stretched to at least, in rest lengths. */
@@ -205,6 +244,9 @@ class GpuFastClothTest {
     private companion object {
         const val RADIUS = 0.08
         const val STEPS = 24
+
+        /** For how long a hit is followed: how the sheets fly on afterwards says little. */
+        const val HIT_STEPS = 6
 
         /** m. The ball's flat triangles alone lie up to 0.5 mm inside the ball. */
         const val DEEPEST = 0.006

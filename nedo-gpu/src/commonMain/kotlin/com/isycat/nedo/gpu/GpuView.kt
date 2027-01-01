@@ -56,7 +56,7 @@ public class GpuView(private val gpu: Gpu, solver: GpuSolver, skin: Skin) : Auto
         vertices.scatter(skin.colours, 1, VERTEX_BYTES, COLOUR_AT)
         vertices.scatter(IntArray(skin.uv.size) { skin.uv[it].toRawBits() }, 2, VERTEX_BYTES, UV_AT)
         pass = solver.make.pass(
-            Shaders.CELLS + Shaders.SHOW, "show", vertexCount, "rrrrrrrw",
+            Shaders.ROOM + Shaders.CELLS + Shaders.SHOW, "show", vertexCount, "rrrrrrrw",
             solver.positions, solver.before, solver.velocity, view, solver.search.net, fans, skinBuffer, shown,
         )
     }

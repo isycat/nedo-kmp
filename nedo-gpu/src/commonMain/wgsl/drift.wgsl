@@ -1,8 +1,9 @@
 // What is known of all vertices together while pairs are sifted, in `control` from CONTROL_TOUCH on for the pairs that
 // touch and from CONTROL_MOVE on for a move. All of it only ever grows until it is set back to zero.
 //
-// Lengths are in whole units of 2^-30 m, rounded up. First how far any vertex has gone since the last search, then
-// how far any has gone along x, y and z, and along each the other way.
+// Lengths are in whole units of 2^-30 m, rounded up. First how far any vertex has gone since the last search beyond its extra
+// room, or for a move, how far it will have gone once that is made. Then how far any has gone along x, y and z, and along
+// each the other way.
 const DRIFTS: u32 = 7u;
 // The longest move any vertex is wanted to make, and the largest coordinate of any vertex, in whole metres.
 const LONGEST: u32 = 7u;
