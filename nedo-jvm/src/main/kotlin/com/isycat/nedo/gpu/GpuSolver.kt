@@ -144,14 +144,14 @@ public class GpuSolver(
         done = { (counts, reason) ->
             val told = counts.toArray(JAVA_INT)
             val failure = if (told[6] != 0) reason.getString(0) else null
-            done(Searched(told[0], told[1], told[2], failure, told[3], told[4], told[5]))
+            done(Searched(told[0], told[1], told[2], failure, told[3], told[4], told[5], told[7]))
         },
     )
 
     override fun close(): Unit = handle.close()
 
     private companion object {
-        const val COUNTS = 7L
+        const val COUNTS = 8L
         const val REASON_BYTES = 1024L
     }
 }
@@ -170,6 +170,8 @@ internal fun requirePositions(positions: DoubleArray, model: ClothModel): Unit =
  * @param forgotten how many touching pairs had no room to remember what they had given to friction when the last
  * step ended. Friction lets those creep, as it does every pair when it does not hold.
  * @param holding how many touching pairs remember what they have given to friction.
+ * @param letGo how many times so far a vertex of a body that the solve carries came to be so far behind its pose, 4 cm, that it went
+ * on through the cloth that held it. Cloth may stay caught there: take it from an earlier state, or let the body pass more gently.
  */
 public class Searched(
     public val searches: Int,
@@ -179,4 +181,5 @@ public class Searched(
     public val steps: Int,
     public val forgotten: Int = 0,
     public val holding: Int = 0,
+    public val letGo: Int = 0,
 )

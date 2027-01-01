@@ -116,13 +116,14 @@ internal fun furthest(ways: DoubleArray): Double =
 /**
  * Moves [body] as [motion] has it, on the GPU, which is given all recorded poses once: O(vertices x poses) memory.
  *
- * @param positions where everything is when a step begins, the body from [offset] bytes on.
+ * @param positions where everything is when a step begins, the body from [offset] bytes on. Null when the solve carries the body,
+ * and knows best where that is.
  */
 internal class GpuMotion(
     make: Passes,
     private val motion: Motion,
     private val body: GpuBody,
-    private val positions: GpuBuffer,
+    private val positions: GpuBuffer?,
     private val offset: Long,
 ) : AutoCloseable {
     private val gpu = make.gpu
@@ -142,7 +143,7 @@ internal class GpuMotion(
      * it is at the time [to], s. The steps recorded before must have been submitted.
      */
     fun move(encoder: GpuEncoder, from: Double, to: Double) {
-        if (now != from) {
+        if (now != from && positions != null) {
             // The first step, or one taken again: otherwise the last step has left the body where this one begins.
             val back = gpu.encoder()
             place(back, from)

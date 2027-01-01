@@ -54,6 +54,12 @@ public class GpuSolver internal constructor(
     /** The cloth's vertices and the collider's, and how many of them the solve moves. */
     private val points = count + bodyPoints
     private val solved = if (settings.bodyAsPlanes) count else points
+
+    /**
+     * Whether a garment is being sewn together around a body. Its seams are then pulled far in every step and must not wait for a search or
+     * for another move: with a corset that waited, closing took twice as many steps and it turned, and with a T-shirt six times.
+     */
+    private val sewing = solved > count && model.stitches.count > 0
     private val scene = Scene(gpu)
     internal val make = Passes(gpu, scene, settings.exactRepeats)
     private var holds = physics.frictionHolds
@@ -69,13 +75,16 @@ public class GpuSolver internal constructor(
     /** Before which step cloth was last hit fast, or may have been, as far as is known here. */
     private var hitIn = -HIT_FOR - 1
 
+    /** Before which step a body that the solve carries last changed its way by over [HIT]: the GPU need not find out by itself. */
+    private var struckIn = -HIT_FOR - 1
+
     /** Whether any cloth was fast when last heard of, or may have been made fast since. */
     private var clothMayBeFast = false
 
     /** Where every vertex is after the steps recorded so far: the cloth's vertices, then the collider's. */
     internal val positions = gpu.buffer("positions", Points.BYTES * points)
     internal val candidate = gpu.buffer("candidate", Points.BYTES * points)
-    internal val inertial = gpu.buffer("inertial", Points.BYTES * count)
+    internal val inertial = gpu.buffer("inertial", Points.BYTES * solved)
     internal val velocity = gpu.buffer("velocity", 12L * count)
     private val pins = gpu.buffer("pins", Points.BYTES * count)
     internal val wanted = gpu.buffer("wanted", Points.BYTES * points)
@@ -93,7 +102,7 @@ public class GpuSolver internal constructor(
     internal val carried = gpu.buffer("carried", CARRIED_BYTES)
 
     /** The distance within which possible contacts are listed, m. See [NARROWER]. */
-    private val query = settings.queryRadius * (if (settings.bodyAsPlanes && !fine(model, settings.queryRadius)) NARROWER else 1.0)
+    internal val query = settings.queryRadius * (if (!fine(model, settings.queryRadius)) NARROWER else 1.0)
     internal val search = GpuSearch(
         make,
         model,
@@ -140,10 +149,9 @@ public class GpuSolver internal constructor(
 
     /** Moves the collider as was recorded, instead of [moveCollider]. */
     internal val motion = motion?.let {
-        check(settings.bodyAsPlanes) { "the solve carries the collider, which its motion would not know of" }
-        GpuMotion(make, it, checkNotNull(body), this.positions, Points.BYTES * count)
+        GpuMotion(make, it, checkNotNull(body), this.positions.takeIf { settings.bodyAsPlanes }, Points.BYTES * count)
     }
-    private val near = GpuNear(make, search, solved, reference, candidate, sharing = settings.bodyAsPlanes)
+    private val near = GpuNear(make, search, solved, reference, candidate)
     internal val elastic = GpuElastic(make, model, candidate, near, inertial, this.positions, body, optimizer.gradient)
     internal val pairs = GpuPairs(
         make,
@@ -173,22 +181,32 @@ public class GpuSolver internal constructor(
         this.positions, velocity, previousVelocity, optimizer.pinnedBuffer, pins, inertial, wanted, carried,
     )
 
-    /** Carries all of the cloth along together. Where the lists hold a body too, it would have to come along, and it does not. */
-    private val carry = if (settings.bodyAsPlanes) {
-        listOf("carry_sum", "carry_try", "carry").map {
-            make.pass(Shaders.ROOM + Shaders.CARRIED + Shaders.CARRY, it, count, "rwwwr", wanted, reference, candidate, carried, inertial)
-        }
-    } else {
-        emptyList()
+    /** Carries all of the cloth along together, and the body with it where the lists hold one. */
+    private val carry = listOf("carry_sum", "carry_try", "carry").map {
+        val told = "const KEPT: bool = ${settings.reuseContacts};\n" + Shaders.ROOM + Shaders.CARRIED
+        make.pass(told + Shaders.CARRY, it, solved, "rwwwr", wanted, reference, candidate, carried, inertial)
     }
     private val shallow = body?.takeIf { settings.bodyAsPlanes }?.let {
         val told = "const PARTS: u32 = ${it.parts}u;\nconst HIT: f32 = $HIT;\nconst STRIKE: f32 = $STRIKE;\n$HIT_NOTED"
         make.pass(told + Shaders.SHALLOW, "shallow", count, "rrrww", this.positions, it.planes, optimizer.pinnedBuffer, wanted, control)
     }
 
+    /** Where a body that the solve carries was to be when the last step ended. */
+    private val lastPose = gpu.buffer("last body pose", Points.BYTES * maxOf(1, points - count))
+
+    /** Has such a body set off with the first guess, as the cloth does, so that it may be there before the first proposal. */
+    private val setOff = body?.takeIf { !settings.bodyAsPlanes }?.let {
+        make.pass(Shaders.SET_OFF, "set_off", points - count, "rrrww", it.pose, lastPose, this.positions, wanted, inertial)
+    }
+
     /** Notes a hit as shallow.wgsl does, where the lists hold the body: by the cloth having held it back. */
     private val heldBack = body?.takeIf { !settings.bodyAsPlanes }?.let {
-        make.pass("const HIT: f32 = $HIT;\n$HIT_NOTED" + Shaders.HELD_BACK, "held_back", points - count, "rrw", candidate, it.pose, control)
+        val told = "const HIT: f32 = $HIT;\nconst FALL: f32 = $FALL;\n${HIT_NOTED}const LET_GO: f32 = $LET_GO;\n" +
+            "const CONTROL_LET_GO: u32 = ${GpuSearch.CONTROL_LET_GO}u;\n"
+        make.pass(
+            told + Shaders.HELD_BACK, "held_back", points - count, "rrrww",
+            candidate, before, it.pose, control, lastPose,
+        )
     }
     private val weighHit = make.pass("${HIT_NOTED}const HIT_FOR: u32 = ${HIT_FOR}u;\n" + Shaders.HIT, "weigh_hit", 1, "wr", hit, control)
     private val aim = make.pass(
@@ -196,15 +214,15 @@ public class GpuSolver internal constructor(
         candidate, optimizer.update, inertial, optimizer.pinnedBuffer, body?.pose ?: noBody, wanted,
     )
     private val firstMove = make.pass(
-        Shaders.ROOM + Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", solved, "rrwwwwrr",
+        COMMITTING, "commit", solved, "rrwwwwrr",
         wanted, reference, candidate, firstMoves, control, pairs.shares, inertial, before,
     )
     private val firstMoveAgain = make.counted(
-        search.allowed, GpuSearch.OVER_POINTS, Shaders.ROOM + Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", "rrwwwwrr",
+        search.allowed, GpuSearch.OVER_POINTS, COMMITTING, "commit", "rrwwwwrr",
         wanted, reference, candidate, firstMoves, control, pairs.shares, inertial, before,
     )
     private val move = make.pass(
-        Shaders.ROOM + Shaders.CELLS + Shaders.DRIFT + Shaders.COMMIT, "commit", solved, "rrwwwwrr",
+        COMMITTING, "commit", solved, "rrwwwwrr",
         wanted, reference, candidate, optimizer.lastUpdate, control, pairs.shares, inertial, before,
     )
     private val finish =
@@ -235,6 +253,8 @@ public class GpuSolver internal constructor(
         collider?.let {
             gpu.write(this.positions, Points.pack(it.current), offset = Points.BYTES * count)
             gpu.write(before, Points.pack(it.current), offset = Points.BYTES * count)
+            gpu.write(lastPose, Points.pack(it.current))
+            if (solved > count) gpu.write(inertial, Points.pack(it.current), offset = Points.BYTES * count)
         }
         gpu.write(pins, start)
         gpu.write(noBody, intArrayOf(0))
@@ -360,14 +380,16 @@ public class GpuSolver internal constructor(
         encoder.copy(positions, before, positions.bytes)
         if (!holds) pairs.forget(encoder)
         predict.run(encoder)
+        setOff?.run(encoder)
         encoder.copy(positions, candidate, positions.bytes)
         body?.begin(encoder)
         shallow?.run(encoder)
-        if (search.stale || (!settings.reuseContacts && !rested)) {
+        val searching = search.stale || (!settings.reuseContacts && !rested)
+        // Cloth alone gains nothing by being carried to a search.
+        if (!searching || solved > count) carry.forEach { it.run(encoder) }
+        if (searching) {
             search.demand(encoder)
             search.searchIfAsked(encoder)
-        } else {
-            carry.forEach { it.run(encoder) }
         }
         rested = false
         // The first guess is reached in as many safe moves as it takes, up to a limit: a move that did not ask for a
@@ -395,7 +417,7 @@ public class GpuSolver internal constructor(
      */
     private fun settleHit(encoder: GpuEncoder, proposing: (Int) -> Unit) {
         if (settings.hitIterations <= settings.iterations) return
-        if (gpu.leavesOut) weighHit.run(encoder)
+        if (gpu.leavesOut && recorded - struckIn >= HIT_FOR) weighHit.run(encoder)
         search.forget(encoder)
         // The last usual proposal is not followed by a search where the next step begins with one.
         if (!settings.reuseContacts) {
@@ -408,7 +430,7 @@ public class GpuSolver internal constructor(
     }
 
     private fun propose(encoder: GpuEncoder, number: Int, ask: GpuSearch.Ask?, proposing: (Int) -> Unit) {
-        if (near.sharing) evaluateMoved(encoder) else evaluate(encoder)
+        evaluateMoved(encoder)
         proposing(number)
         optimizer.propose(encoder)
         if (!optimizer.aims) aim.run(encoder)
@@ -428,7 +450,7 @@ public class GpuSolver internal constructor(
     private fun mayBeFast(): Boolean {
         if (body != null && body.stride > FAST) becameFast()
         return when {
-            shallow == null -> true
+            sewing -> true
             // What was read back last depends on when it arrived, and a run that is to repeat exactly can't heed it.
             settings.exactRepeats -> gpu.leavesOut || recorded - fastIn <= FAST_FOR
             else -> clothMayBeFast
@@ -437,20 +459,26 @@ public class GpuSolver internal constructor(
 
     /** Whether cloth may be hit fast in the step being recorded or was not long ago, as far as is known here. */
     private fun mayBeHit(): Boolean {
-        if (body != null && body.jolt() > HIT) hitIn = recorded
-        return recorded - hitIn < HIT_FOR ||
-            (gpu.leavesOut && (settings.exactRepeats || (heldBack != null && checkNotNull(body).stride > HIT)))
+        if (body != null && body.jolt() > HIT) {
+            hitIn = recorded
+            if (heldBack != null) {
+                struckIn = recorded
+                gpu.write(hit, intArrayOf(1))
+            }
+        }
+        return recorded - hitIn < HIT_FOR || (gpu.leavesOut && settings.exactRepeats)
     }
 
     /**
      * Whose asking has the move of [proposal] followed by a search, or null for nobody's. Where every step searches as it begins, none is owed after
      * the last: the lists still have every pair that can touch, since no vertex has gone further than they allow for.
-     * A body in the lists is carried on by every proposal. Without one hardly any proposal needs a search, and it can wait,
+     * Hardly any proposal needs a search, since the first guess has taken cloth and body most of their way, and it can wait,
      * unless a vertex is fast. That is asked in slow steps too: cloth thrown at a ball at 3 m/s goes 6 mm into it without, not 2.
+     * See also [sewing].
      */
     private fun ask(proposal: Int, proposals: Int): GpuSearch.Ask? = when {
         proposal == proposals - 1 && !settings.reuseContacts -> null
-        !settings.bodyAsPlanes -> GpuSearch.Ask.ANY
+        sewing -> GpuSearch.Ask.ANY
         proposal == proposals - 1 || proposal % PATIENCE == 1 -> GpuSearch.Ask.MANY
         else -> GpuSearch.Ask.FAST
     }
@@ -481,12 +509,14 @@ public class GpuSolver internal constructor(
         make.close()
         scene.close()
         val buffers = listOf(positions, candidate, inertial, velocity, previousVelocity, pins, wanted, reference, before, firstMoves)
-        (buffers + noBody + hit + carried).forEach { it.close() }
+        (buffers + lastPose + noBody + hit + carried).forEach { it.close() }
     }
 
     private companion object {
         /** See SUMS in carried.wgsl. */
         const val CARRIED_BYTES = 56L
+
+        val COMMITTING = Shaders.ROOM + Shaders.CELLS + Shaders.DRIFT + "const LET_GO: f32 = $LET_GO;\n" + Shaders.COMMIT
 
         /**
          * How many safe moves the first guess may take, as the reference and the processor allow. Few are needed as a rule, since
@@ -498,10 +528,9 @@ public class GpuSolver internal constructor(
         const val SLOW_FIRST_GUESS_MOVES = 3
 
         /**
-         * How far a search looks, as a share of the settings' search distance, where all that moves on its own way is cloth.
-         * A search ahead of the cloth covers nearly twice the way that the settings count on, so a shorter list lasts as
-         * long. At 8 mm most of the list are parts of one piece a mesh edge apart, which 6 mm leaves out. Cloth of a fine
-         * mesh looks the whole distance: see [FINE].
+         * How far a search looks, as a share of the settings' search distance. A search ahead of cloth and body covers
+         * nearly twice the way that the settings count on, so a shorter list lasts as long. At 8 mm most of the list are parts
+         * of one piece a mesh edge apart, which 6 mm leaves out. Cloth of a fine mesh looks the whole distance: see [FINE].
          */
         const val NARROWER = 0.75
 
@@ -549,6 +578,13 @@ public class GpuSolver internal constructor(
          */
         const val STRIKE = 0.007
 
+        /**
+         * Where the solve carries the body, cloth is hit fast in a step that leaves the body over [HIT] behind, this much of it more than
+         * the step before did, m. In a dance the body falls up to 25 mm behind, where two of its parts press cloth, but
+         * no more than 2.1 mm in a step.
+         */
+        const val FALL = 0.004
+
         /** How many steps are taken with more proposals from a hit on. */
         const val HIT_FOR = 60
 
@@ -591,6 +627,14 @@ private fun <A : Any, B : Any> together(first: ((A) -> Unit) -> Unit, second: ((
         arrived()
     }
 }
+
+/**
+ * How far cloth may hold a vertex of a body back that the solve carries, m. Where the recorded figure passes through itself,
+ * there is no room for the cloth between, and it holds both sides back as far as they are to go into each other. That is
+ * no more than this in anything but the worst poses. A vertex further behind goes through the cloth, as all do in the
+ * reference: held back without end, it would pull its triangles so long that every search finds millions of pairs.
+ */
+internal const val LET_GO = 0.04
 
 /** The collider is looked for within this many contact radii, and never less than this distance, m. */
 private const val PLANE_REACH_RADII = 4.0

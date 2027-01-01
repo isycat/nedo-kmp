@@ -14,7 +14,8 @@
 // The bits of the share of its way each vertex may go, as divide.wgsl left them. Set back to all of it for the next
 // move.
 @group(0) @binding(6) var<storage, read_write> shares: array<u32>;
-// Where the step's own velocity takes each cloth vertex, and where the step began.
+// Where the step's own velocity takes each cloth vertex, and where each of a body was to be when the step began (set_off.wgsl).
+// Then where all were.
 @group(0) @binding(7) var<storage, read> inertial: array<i32>;
 @group(0) @binding(8) var<storage, read> origin: array<i32>;
 
@@ -94,7 +95,11 @@ fn commit(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let x = point(v);
     let o = way(searched(v), x);
-    let d = way(x, goal(v)) * bitcast<f32>(shares[v]);
+    var d = way(x, goal(v));
+    // A vertex of a body that has been held back too far heeds no cloth.
+    if (v < scene.cloth || length(way(started(v), thrown(v))) <= LET_GO) {
+        d *= bitcast<f32>(shares[v]);
+    }
     shares[v] = bitcast<u32>(1.0);
     let reach = scene.reach + extra_room(u32(reference[level_at(v)]));
     let a = dot(d, d);

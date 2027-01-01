@@ -3,7 +3,7 @@
 // for, whatever that point was, so here a vertex has all of that reach left around where it is expected to end up. The
 // NeDO reference searches where the cloth is, and searches again on the way.
 @group(0) @binding(1) var<storage, read> candidate: array<i32>;
-// The first guess of where the step takes each cloth vertex, which is about where its own velocity does.
+// The first guess of where the step takes each vertex, which for the cloth is about where its own velocity does.
 @group(0) @binding(2) var<storage, read> wanted: array<i32>;
 @group(0) @binding(3) var<storage, read_write> reference: array<i32>;
 // Where the step's own velocity takes each cloth vertex, and where the step began.
@@ -12,7 +12,7 @@
 // See carry.wgsl.
 @group(0) @binding(6) var<storage, read> carried: array<i32>;
 
-// The share of the reach that a vertex may be behind the point it is looked for at.
+// The share of its room that a vertex may be behind the point it is looked for at.
 const LEAD: f32 = 0.95;
 
 fn point(v: u32) -> Point {
@@ -53,16 +53,18 @@ fn summed(number: u32) -> i32 {
 
 // The least level that lets the vertex go on at its velocity for as many steps as the search is to last.
 fn level(v: u32) -> i32 {
-    if (v >= scene.cloth) {
-        return 0;
-    }
     let steps = steps_to_last();
-    let shares = f32(steps) * length(way(started(v), thrown(v)) - along()) / scene.reach;
+    // A body goes to its pose, which is what is wanted of it throughout the step.
+    var end = guessed(v);
+    if (v < scene.cloth) {
+        end = thrown(v);
+    }
+    let shares = f32(steps) * length(way(started(v), end) - along()) / scene.reach;
     return min(i32(ceil(log2(max(shares, 1.0)))), i32(LEVELS) - 1);
 }
 
-fn put_reference(v: u32, p: Point) {
-    reference[level_at(v)] = level(v);
+fn put_reference(v: u32, p: Point, level: i32) {
+    reference[level_at(v)] = level;
     let i = 6u * v;
     let bits = bitcast<vec3<i32>>(p.rest);
     reference[i] = p.cell.x;
@@ -80,11 +82,17 @@ fn foresee(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var at = point(v);
-    if (v < scene.cloth) {
-        let ahead = way(at, guessed(v));
-        at.rest += ahead * min(1.0, LEAD * scene.reach / max(length(ahead), TINY));
+    let ahead = way(at, guessed(v));
+    let far = length(ahead);
+    var own = level(v);
+    if (few_are_fast()) {
+        // The room ahead of the point it is looked for at and the room behind it make up the way. What goes further than all of it
+        // is searched for again on the way.
+        let rooms = far / ((1.0 + LEAD) * scene.reach);
+        own = max(own, min(i32(ceil(log2(max(rooms, 1.0)))), i32(LEVELS) - 1));
     }
-    put_reference(v, at);
+    at.rest += ahead * min(1.0, LEAD * (scene.reach + extra_room(u32(own))) / max(far, TINY));
+    put_reference(v, at, own);
 }
 
 // The start of a search between proposals: every vertex is looked for where it is. What stopped it there may be the body, and
@@ -93,6 +101,6 @@ fn foresee(@builtin(global_invocation_id) id: vec3<u32>) {
 fn stand(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = id.x;
     if (v < scene.points) {
-        put_reference(v, point(v));
+        put_reference(v, point(v), level(v));
     }
 }

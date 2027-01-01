@@ -122,9 +122,9 @@ class GpuContactTest {
         val placing = gpu.encoder()
         placing.copy(solver.positions, solver.candidate, solver.positions.bytes)
         placing.submit()
-        val behind = settings.gamma * settings.queryRadius / 4
+        val behind = settings.gamma * solver.query / 4
         gpu.write(solver.candidate, Points.pack(DoubleArray(x.size) { x[it] - if (it % 3 == 0) behind else 0.0 }))
-        gpu.write(solver.wanted, Points.pack(x))
+        gpu.write(solver.wanted, Points.pack(all))
         val encoder = gpu.encoder()
         solver.search.demand(encoder)
         solver.search.searchIfAsked(encoder)
@@ -134,8 +134,8 @@ class GpuContactTest {
         assertEquals(1, found.searches)
         val vertexPairs = listed(gpu.ints(solver.search.vertexPairs, 2 * found.vertexPairs), "a vertex and a triangle")
         val edgePairs = listed(gpu.ints(solver.search.edgePairs, 2 * found.edgePairs), "edges")
-        val within = onTheProcessor(mesh, all, settings.queryRadius * (1 - EDGE), settings)
-        val beyond = onTheProcessor(mesh, all, settings.queryRadius * (1 + EDGE), settings)
+        val within = onTheProcessor(mesh, all, solver.query * (1 - EDGE), settings)
+        val beyond = onTheProcessor(mesh, all, solver.query * (1 + EDGE), settings)
         println(
             "the GPU lists ${vertexPairs.size} pairs of a vertex and a triangle and ${edgePairs.size} pairs of edges; " +
                 "the processor lists ${within.first.size} to ${beyond.first.size} and ${within.second.size} to ${beyond.second.size}",

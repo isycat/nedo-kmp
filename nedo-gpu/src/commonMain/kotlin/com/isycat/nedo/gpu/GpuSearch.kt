@@ -375,6 +375,7 @@ internal class GpuSearch(
                     numbers[CONTROL_EDGE_PAIRS],
                     failure,
                     numbers[CONTROL_STEPS],
+                    letGo = numbers[CONTROL_LET_GO],
                 ),
             )
         }
@@ -453,8 +454,8 @@ internal class GpuSearch(
 
     companion object {
         /** Numbers in the control buffer, how many of them [report] reads, and where some are. See cells.wgsl. */
-        const val CONTROL = 113
-        const val CONTROL_READ = 113
+        const val CONTROL = 114
+        const val CONTROL_READ = 114
         const val CONTROL_FULL = 1
         const val CONTROL_VERTEX_PAIRS = 2
         const val CONTROL_EDGE_PAIRS = 3
@@ -464,6 +465,7 @@ internal class GpuSearch(
         const val CONTROL_EDGE_CANDIDATES = 7
         const val CONTROL_FAST = 15
         const val CONTROL_HIT = 112
+        const val CONTROL_LET_GO = 113
 
         /** The bit of the number that says a search failed which says that the lists of pairs had no room. See found.wgsl. */
         const val PAIRS_FULL = 2
@@ -616,6 +618,8 @@ internal class GpuSearch(
  * @param forgotten how many touching pairs had no room to remember what they had given to friction when the last
  * step ended. Friction lets those creep, as it does every pair when it does not hold.
  * @param holding how many touching pairs remember what they have given to friction.
+ * @param letGo how many times so far a vertex of a body that the solve carries came to be so far behind its pose, 4 cm, that it went
+ * on through the cloth that held it. Cloth may stay caught there: take it from an earlier state, or let the body pass more gently.
  */
 public class Searched(
     public val searches: Int,
@@ -625,7 +629,8 @@ public class Searched(
     public val steps: Int,
     public val forgotten: Int = 0,
     public val holding: Int = 0,
+    public val letGo: Int = 0,
 ) {
     internal fun holding(forgotten: Int, holding: Int): Searched =
-        Searched(searches, vertexPairs, edgePairs, failure, steps, forgotten, holding)
+        Searched(searches, vertexPairs, edgePairs, failure, steps, forgotten, holding, letGo)
 }

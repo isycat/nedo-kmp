@@ -8,15 +8,13 @@ package com.isycat.nedo.gpu
  * @param points how many vertices the solve moves: the cloth's, and the body's where they are part of it.
  * @param reference where the mesh was when contacts were last searched.
  * @param positions where the mesh is now: the cloth's vertices, then the body's.
- * @param sharing whether those sifted for a move are also all that may touch after it, which saves sifting again.
  */
 internal class GpuNear(
     private val make: Passes,
     private val search: GpuSearch,
-    private val points: Int,
+    val points: Int,
     private val reference: GpuBuffer,
     private val positions: GpuBuffer,
-    val sharing: Boolean,
 ) : AutoCloseable {
     private val gpu = make.gpu
 
@@ -44,7 +42,7 @@ internal class GpuNear(
     /** The pass that lays out where vertices are and how far they are from where [start] has them. */
     fun laying(start: GpuBuffer): Recorded = lay("touch", start, again = false)
 
-    /** As [laying], for pairs that a move was sifted for, where [sharing]. */
+    /** As [laying], for pairs that a move was sifted for. */
     fun layingSpots(start: GpuBuffer): Recorded =
         over(null, points, Shaders.LAY_SPOTS, "lay_spots", "rrww", positions, start, search.spots, moves)
 
@@ -81,7 +79,7 @@ internal class GpuNear(
     /** A pass over [items] items, or over as many as the GPU allows the [kind] when there is one. */
     private fun over(kind: Int?, items: Int, code: String, entry: String, uses: String, vararg buffers: GpuBuffer): Recorded {
         val whole =
-            "const TOUCHING_TOO: bool = $sharing;\n" + Shaders.ROOM + Shaders.CELLS + Shaders.SPOTS + Shaders.MARGINS + Shaders.DRIFT + code
+            Shaders.ROOM + Shaders.CELLS + Shaders.SPOTS + Shaders.MARGINS + Shaders.DRIFT + code
         return if (kind == null) {
             make.pass(whole, entry, items, uses, *buffers)
         } else {

@@ -6,6 +6,8 @@ import com.isycat.nedo.sim.ClothModel
 import com.isycat.nedo.sim.ClothSolver
 import com.isycat.nedo.sim.ClothState
 import com.isycat.nedo.sim.Collider
+import com.isycat.nedo.sim.CollisionMesh
+import com.isycat.nedo.sim.Intersections
 import com.isycat.nedo.sim.LearnedOptimizer
 import com.isycat.nedo.sim.MeshOrder
 import com.isycat.nedo.sim.NeuralOptimizer
@@ -28,6 +30,13 @@ import kotlin.time.TimeSource
  * folder is found from it as the reference finds it. More settings:
  * - `NEDO_STEPS` stops it early, and `NEDO_WARM` leaves its first steps out of the timing.
  * - `NEDO_ITERATIONS` changes the proposals a step.
+ * - `NEDO_DEFAULTS` solves with this library's own settings instead of the reference's, except for the proposals a step.
+ *   `NEDO_QUERY` then changes the distance within which possible contacts are listed, mm, and `NEDO_REUSE=1` keeps the lists
+ *   from one step to the next, as long as they hold good.
+ * - `NEDO_HIT_ITERATIONS` changes how many proposals a step with a fast hit makes, none more than usual unless told otherwise,
+ *   or the library's own number with `NEDO_DEFAULTS`.
+ * - `NEDO_PLANES=off` has the solve carry the body, as this library does unless told otherwise.
+ * - `NEDO_DRAWN` prints where cloth passes through itself or the body, every so many steps.
  * - `NEDO_RESIDUAL` prints how far from solved every so many steps are.
  * - `NEDO_PROGRAMS` then runs it again, and prints what each program costs in the last so many steps by the GPU's
  *   own clock. With `NEDO_WARM` at the step before those, both times are of the same steps.
@@ -73,7 +82,7 @@ class ExampleScene {
         val network = Arrangement.asked(weights.width, gpu)
         println("EXAMPLE network ${Arrangement.name(network)}")
         val plan = example.plan
-        return GpuSolver(gpu, example.model, plan.physics, plan.solver, weights, example.start, example.collider(), network, example.motion)
+        return GpuSolver(gpu, example.model, plan.physics, plan.solver, weights, example.start, example.carried, network, example.motion)
     }
 
     /** Takes the steps after [taken] up to [upTo], and all that lists of contacts without room left undone again. */
@@ -89,7 +98,10 @@ class ExampleScene {
         while (from < upTo) {
             for (next in from + 1..upTo) {
                 val encoder = gpu.encoder()
-                checkNotNull(solver.motion).move(encoder, example.time(next - 1), example.time(next))
+                solver.motion?.move(encoder, example.time(next - 1), example.time(next)) ?: run {
+                    example.move(example.carried, next)
+                    solver.moveCollider()
+                }
                 step(next, encoder)
             }
             val found = suspendCoroutine { waiting -> solver.searched { waiting.resume(it) } }
@@ -117,10 +129,12 @@ class ExampleScene {
         var gone = IntArray(GpuSearch.CONTROL)
         var recording = Duration.ZERO
         val residual = Residual(gpu, example)
+        val drawn = Drawn(example)
         for ((frame, upTo) in saved.withIndex()) {
             var recorded = TimeSource.Monotonic.markNow()
             walk(gpu, solver, example, upTo - (upTo - 1) % stride - 1, upTo) { step, encoder ->
                 residual.record(solver, step, encoder)
+                drawn.look(solver, step)
                 recording += recorded.elapsedNow()
                 recorded = TimeSource.Monotonic.markNow()
             }
@@ -289,6 +303,34 @@ class ExampleScene {
 private fun setting(name: String): String? = asked(name)
 
 /**
+ * Every so many steps, as `NEDO_DRAWN` says, counts where the cloth as it would be drawn passes through itself or the body. The body is
+ * taken as the solver has it, which waits for cloth in its way, and then as the scene moves it.
+ */
+private class Drawn(private val example: Example) {
+    private val every = setting("NEDO_DRAWN")?.toInt() ?: 0
+    private val meetings by lazy { Intersections(CollisionMesh.of(example.model.topology, example.carried.topology)) }
+    private val told by lazy { example.collider() }
+
+    suspend fun look(solver: GpuSolver, step: Int) {
+        if (every == 0 || step % every != 0) return
+        val x = suspendCoroutine { waiting -> solver.read { waiting.resume(it) } }
+        val cloth = 3 * example.model.vertexCount
+        example.move(told, step)
+        val behind = DoubleArray((x.size - cloth) / 3) { v ->
+            sqrt((0 until 3).sumOf { (x[cloth + 3 * v + it] - told.next[3 * v + it]).let { d -> d * d } })
+        }
+        println(
+            "EXAMPLE drawn after step $step: ${meetings.count(
+                x,
+            )} crossings, and ${meetings.count(x.copyOf(cloth) + told.next)} with the body as it " +
+                "was told to go, which is at most ${1000 * behind.max()} mm on, over 1 mm at ${behind.count {
+                    it > 0.001
+                }} of ${behind.size} vertices",
+        )
+    }
+}
+
+/**
  * Records time steps. Every so many of them, as `NEDO_RESIDUAL` says, it prints the length of the gradient of the
  * step energy, N, before each proposal, which would be zero if the step were solved exactly. It also says how far that is, as a
  * share of the length, from the gradient with the touching pairs sifted anew: no pair may be missing from those the last move was
@@ -379,6 +421,9 @@ private class Example(val plan: ExamplePlan) {
 
     fun collider(): Collider = Collider(motion.at(0.0), body.getValue("body_triangles").whole())
 
+    /** The body as the solver has it. */
+    val carried: Collider by lazy { collider() }
+
     /** Moves the body as it goes during [step], counted from one. */
     fun move(collider: Collider, step: Int) = collider.moveTo(motion.at(time(step - 1)), motion.at(time(step)))
 
@@ -468,9 +513,20 @@ private class ExamplePlan(private val values: Map<String, String>, val folder: S
             filterRings = number("solver.filter_rings", usual.filterRings.toDouble()).toInt(),
             gamma = number("solver.dat_gamma", usual.gamma),
             reuseContacts = values["solver.reuse_contacts"] == "true",
-            bodyAsPlanes = true,
+            bodyAsPlanes = setting("NEDO_PLANES") != "off",
             start = Start.valueOf((values["solver.initialization"] ?: "adaptive").uppercase()),
-        )
+        ).let { theirs ->
+            if (setting("NEDO_DEFAULTS") == null) {
+                theirs
+            } else {
+                SolverSettings(
+                    iterations = theirs.iterations,
+                    hitIterations = setting("NEDO_HIT_ITERATIONS")?.toInt() ?: usual.hitIterations,
+                    queryRadius = setting("NEDO_QUERY")?.toDouble()?.div(1000.0) ?: usual.queryRadius,
+                    reuseContacts = setting("NEDO_REUSE")?.let { it == "1" } ?: usual.reuseContacts,
+                )
+            }
+        }
     }
     val saveStride = number("save_stride", 1.0).toInt()
 

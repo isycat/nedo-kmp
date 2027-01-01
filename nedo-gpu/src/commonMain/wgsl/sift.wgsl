@@ -6,8 +6,7 @@
 // drifted since, so the bands past what matters now are not looked at. Of the rest only boxes are compared, which
 // lay.wgsl and wrap.wgsl have made.
 //
-// Where TOUCHING_TOO, those sifted for a move are also all that may touch once it is made, so that nothing is sifted anew
-// then. A vertex ends up inside the box its move was given, so two sides that then touch had boxes no further apart than
+// Those sifted for a move are also all that may touch once it is made, so that nothing is sifted anew then. A vertex ends up inside the box its move was given, so two sides that then touch had boxes no further apart than
 // the distance they touch within.
 @group(0) @binding(1) var<storage, read> bounds: array<vec4<u32>>;
 @group(0) @binding(2) var<storage, read> vertex_pairs: array<vec2<u32>>;
@@ -52,7 +51,7 @@ struct Sifted {
 }
 
 fn sifted(pair: vec2<u32>, a: vec4<u32>, b: vec4<u32>, marked: u32, beyond: u32) -> Sifted {
-    if (TOUCHING_TOO && marked == 0u) {
+    if (marked == 0u) {
         let does_push = (pair.y & PUSHES) != 0u;
         if (!meet(a, b, select(0u, beyond, does_push))) {
             return Sifted(false, 0u);
@@ -115,7 +114,7 @@ fn sift_touch(@builtin(global_invocation_id) id: vec3<u32>, me: Lane) {
     sift(CONTROL_TOUCH, PUSHES, me);
 }
 
-// The pairs that may meet while every vertex goes where it is wanted, and where TOUCHING_TOO those that may touch then.
+// The pairs that may meet while every vertex goes where it is wanted, and those that may touch then.
 @compute @workgroup_size(64)
 fn sift_move(@builtin(global_invocation_id) id: vec3<u32>, me: Lane) {
     if (me.index == 0u) {
@@ -123,13 +122,10 @@ fn sift_move(@builtin(global_invocation_id) id: vec3<u32>, me: Lane) {
         let longest = atomicLoad(&control[CONTROL_MOVE + LONGEST]);
         // A move as long as FINE can say may be any longer.
         let is_known = longest < u32(FINE);
-        if ((longest > 0u || TOUCHING_TOO) && atomicLoad(&control[CONTROL_FULL]) == 0u) {
+        if (atomicLoad(&control[CONTROL_FULL]) == 0u) {
             let reach = f32(atomicLoad(&control[CONTROL_MOVE + FURTHEST]));
             let nearer = drifted(CONTROL_MOVE);
-            var meets = nearer * 1.001 + 68.0 * margin_at(reach) + BOX_REACH * reach;
-            if (TOUCHING_TOO) {
-                meets = max(meets, (touch_radius() + nearer) * 1.001 + 0.00006);
-            }
+            let meets = max(nearer * 1.001 + 68.0 * margin_at(reach) + BOX_REACH * reach, (touch_radius() + nearer) * 1.001 + 0.00006);
             plan = vec3<u32>(within(select(scene.query, meets, is_known)), id.x / 64u);
         }
     }

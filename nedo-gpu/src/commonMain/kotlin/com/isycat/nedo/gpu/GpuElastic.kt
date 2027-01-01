@@ -123,7 +123,7 @@ internal class GpuElastic(
         }
         alone = alone(body?.held)
         aloneAtRest = alone(body?.heldBefore)
-        aloneLaying = if (make.addsFloats && gpu.buffersAtOnce >= TO_LAY && near.sharing) {
+        aloneLaying = if (make.addsFloats && gpu.buffersAtOnce >= TO_LAY && near.points == model.vertexCount) {
             make.pass(
                 Shaders.SPOTS + pushing + Shaders.LAY_NOW, "alone", model.vertexCount, "rrrrwrrwrw",
                 positions, inertial, mass, stays, near.moves, planes, body?.held ?: nothing, gradient, origin, near.spots,

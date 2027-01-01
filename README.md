@@ -94,6 +94,44 @@ Everything runs on the GPU, in the WGSL programs of `nedo-gpu/src/commonMain/wgs
 The network is worked in the way that suits the card, and `GpuSimulator` times the candidates on the first cloth it is given:
 with cooperative matrices where Vulkan has them, in 16-bit floats or in 8-bit numbers.
 
+## Cloth against a body
+
+`SolverSettings.bodyAsPlanes` chooses between two ways, and is off by default.
+
+| | off, the default | on |
+| --- | --- | --- |
+| What the cloth meets | the nearest plane of the body at each vertex, found for every proposal, and the body's triangles | the nearest plane at each vertex, found once a step |
+| Cloth and body pass through each other | no, not even a triangle's middle | vertices are pushed out, but a triangle between them may be poked through |
+| A moving body | goes as far as the cloth in its way makes room, and catches up | is where it is told to be from the start of the step |
+| Proposals after a hard hit | 60 (`hitIterations`), where the body falls over 8 mm behind, 4 of them in one step | 15, where cloth is first guessed over 8 mm deep |
+| In the NeDO reference | `JointBody` | `Solver`, which its `two-layers` scene uses |
+| Use it for | putting a garment on, anything tight, a body with large triangles | fine cloth on a fast body, such as a dance, and comparisons with NeDO |
+
+**Draw the body where the solver has it**, not where you told it to go, when it moves and this is off: `GpuSolver.read` gives the
+body's vertices after the cloth's. No triangle of the cloth passes through that body, while cloth in its way may keep it up to a few
+centimetres behind its pose for some steps, as where the pose has an arm go into the chest and cloth lies between. A vertex that is
+over 4 cm behind goes through the cloth.
+
+**Do not turn it on for tight garments.** Three garments that close around a body or a limb were tried with it: a snug band, a
+glove's arm that grips, and leggings of knitted cloth. All three close and stay outside with it off. With it on the cloth
+passed through itself or the body in 690, 1,268 and 5,049 places once the seams were closed. The likely cause is that only vertices are pushed
+out: cloth drawn tight over a bulge, or over an edge between two large triangles, lies on its vertices, and the body comes through between
+them. Nothing notices, because the body's triangles are not in the lists of what may touch. More proposals were not tried as a cure.
+
+How deep cloth went when it was hit fast, at most, with 5 proposals a step and the extra ones after a hit. These are the small scenes
+of `GpuFastClothTest`, on Vulkan emulated on a processor, one start each:
+
+| Scene | off, mm | on, mm |
+| --- | --- | --- |
+| Three sheets thrown at a ball at 3 m/s | 0.0 | 0.0 |
+| The same, with a mesh of 8 mm | 0.0 | 0.0 |
+| A stretched tube let go around a ball | 0.0 | 0.0 |
+| A ball that darts through sheets at 3 m/s | 0.9 | 0.5 |
+| The same at 8 m/s | 2.1 | 3.8 |
+
+The off column has the default settings, the on column the search distance of 8 mm of NeDO's scenes. Without extra proposals after a hit
+(`hitIterations = 0`) the ball at 8 m/s goes 35 mm in with it off.
+
 ## Speed
 
 Milliseconds a time step, lower is better. On 30 December 2026 NeDO's own CUDA code and this port ran by turns on the same NVIDIA L4, on
@@ -115,6 +153,7 @@ the turns, with the lowest and highest behind it.
 
 What to know before quoting these:
 
+- They are with `bodyAsPlanes` on, NeDO's own way for that scene. The default way does more, and has not been timed on a card.
 - One card and one scene, `two-layers`. They say nothing about other scenes, which have not been timed beside NeDO's code.
 - Vulkan and WebGPU outside a browser use the card's matrix cores, which Chrome does not offer to a page. A card without
   them will be slower than the first table says.

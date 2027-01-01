@@ -85,11 +85,7 @@ internal class GpuPairs(
         /** As [push], for the pairs the last move was sifted for. */
         val pushSifted = tables.map { touching(adding + Shaders.PUSH, "push", it, late ?: into, ofMove = true) }
         val keep = tables.indices.map {
-            if (near.sharing) {
-                listOf(laySpots, touching(Shaders.PUT + Shaders.KEEP, "keep", tables[it], tables[1 - it], ofMove = true))
-            } else {
-                listOf(lay) + sifting + touching(Shaders.PUT + Shaders.KEEP, "keep", tables[it], tables[1 - it])
-            }
+            listOf(laySpots, touching(Shaders.PUT + Shaders.KEEP, "keep", tables[it], tables[1 - it], ofMove = true))
         }
 
         /** As [keep], for a step that has ended: what it slid from is by then where the mesh was a step ago. */
@@ -127,7 +123,7 @@ internal class GpuPairs(
 
     /**
      * Records the pairs' forces being added to the gradient, once [lay] has laid out the vertices, with [atRest] and
-     * [moved] as it was told. Right after a move and with [GpuNear.sharing], the pairs it was sifted for are all that may touch.
+     * [moved] as it was told. Right after a move, the pairs it was sifted for are all that may touch.
      */
     fun push(encoder: GpuEncoder, atRest: Boolean = false, moved: Boolean = false) {
         if (moved) passes.pushSifted[now].run(encoder) else passes.push[if (atRest) 1 - now else now].forEach { it.run(encoder) }

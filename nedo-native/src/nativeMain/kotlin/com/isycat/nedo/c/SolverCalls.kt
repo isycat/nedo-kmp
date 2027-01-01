@@ -143,7 +143,8 @@ public fun solverSearched(
 ): Unit = guarded(failure, Unit) {
     solver.held<OpenSolver>().solver.searched { found ->
         val failed = if (found.failure == null) 0 else 1
-        val told = intArrayOf(found.searches, found.vertexPairs, found.edgePairs, found.steps, found.forgotten, found.holding, failed)
+        val counted = intArrayOf(found.searches, found.vertexPairs, found.edgePairs, found.steps, found.forgotten, found.holding)
+        val told = counted + failed + found.letGo
         for ((at, count) in told.withIndex()) checkNotNull(counts)[at] = count
         copyText(found.failure.orEmpty(), checkNotNull(reason), room)
         checkNotNull(arrived)[0] = ARRIVED

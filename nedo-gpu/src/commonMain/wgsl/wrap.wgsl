@@ -59,7 +59,7 @@ fn wrap_touch(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(64)
 fn wrap_move(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = numbered(id);
-    if (p >= scene.all_faces + scene.all_edges || (control[CONTROL_MOVE + LONGEST] == 0u && !TOUCHING_TOO)) {
+    if (p >= scene.all_faces + scene.all_edges) {
         return;
     }
     let extent = extent_of(p);

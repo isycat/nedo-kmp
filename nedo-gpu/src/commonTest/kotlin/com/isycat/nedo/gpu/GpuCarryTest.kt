@@ -1,6 +1,7 @@
 package com.isycat.nedo.gpu
 
 import com.isycat.nedo.sim.ClothModel
+import com.isycat.nedo.sim.Collider
 import com.isycat.nedo.sim.ContactDetector
 import com.isycat.nedo.sim.ContactFilter
 import com.isycat.nedo.sim.ContactPairs
@@ -37,6 +38,65 @@ class GpuCarryTest {
         fly(gpu, "at each other", box = 0.955) { v, axis ->
             if (axis == 1) (if (v < SIDE * SIDE) 1.5 else -1.5) else 0.0
         }
+    }
+
+    /**
+     * A figure rises at 1 m/s, 3.3 mm a step, and cloth with it, held between two parts of it that leave a millimeter on either side. The
+     * cloth can let it go on by no more than a share of that at a time, and must not hold it back.
+     */
+    @Test
+    fun clothPinchedByAFigureDoesNotHoldItBack(): GpuTestResult = gpuTest { gpu ->
+        val (start, faces) = Sheets.layers(0.0015, SIDE)
+        val below = Sheets.box(top = 0.999)
+        val corners = below.next.size / 3
+        fun figure(risen: Double) = DoubleArray(6 * corners) {
+            val at = below.next[it % (3 * corners)]
+            at + (if (it % 3 == 1) risen + (if (it >= 3 * corners) PINCHED else 0.0) else 0.0)
+        }
+        val triangles = below.topology.faces
+        val body = Collider(figure(0.0), triangles + IntArray(triangles.size) { triangles[it] + corners })
+        val model = ClothModel.ofRestMesh(start, faces)
+        val solver = GpuSolver(gpu, model, physics, SolverSettings(queryRadius = 0.008), PublishedWeights.load(), start, body)
+        solver.setVelocity(DoubleArray(start.size) { if (it % 3 == 1) RISE / physics.dt else 0.0 })
+        val crossings = Intersections(solver.search.mesh)
+        var behind = 0.0
+        for (step in 1..RISING) {
+            body.moveTo(figure((step - 1) * RISE), figure(step * RISE))
+            solver.moveCollider()
+            solver.take(gpu)
+            val x = suspendCoroutine { waiting -> solver.read { waiting.resume(it) } }
+            assertEquals(0, crossings.count(x), "something passed through the cloth or the figure in step $step")
+            val told = figure(step * RISE)
+            behind = maxOf(behind, told.indices.maxOf { abs(x[start.size + it] - told[it]) })
+        }
+        println("pinched: the figure was at most ${behind * 1000} mm behind")
+        assertTrue(behind < HELD_BACK, "the cloth held the figure back by ${behind * 1000} mm")
+        solver.close()
+    }
+
+    /** Cloth that is held where it is stops a figure that rises through it, and lets go of it before its triangles grow long. */
+    @Test
+    fun aFigureIsHeldBackOnlySoFar(): GpuTestResult = gpuTest { gpu ->
+        val (start, faces) = Sheets.layers(0.0015, SIDE)
+        val figure = Sheets.box(top = 0.998)
+        val still = figure.next.copyOf()
+        fun risen(step: Int) = DoubleArray(still.size) { still[it] + (if (it % 3 == 1) step * RISE else 0.0) }
+        val model = ClothModel.ofRestMesh(start, faces, pinned = BooleanArray(start.size / 3) { true })
+        val solver = GpuSolver(gpu, model, physics, SolverSettings(queryRadius = 0.008), PublishedWeights.load(), start, figure)
+        var letGo = 0
+        val behind = (1..THROUGH).map { step ->
+            figure.moveTo(risen(step - 1), risen(step))
+            solver.moveCollider()
+            letGo = solver.take(gpu).first.letGo
+            val x = suspendCoroutine { waiting -> solver.read { waiting.resume(it) } }
+            val told = risen(step)
+            told.indices.maxOf { abs(x[start.size + it] - told[it]) }
+        }
+        println("held: the figure was at most ${behind.max() * 1000} mm behind, and ${behind.last() * 1000} mm at the end")
+        assertTrue(behind.max() > LET_GO, "the cloth never held the figure: the scene tests nothing")
+        assertTrue(behind.max() < LET_GO + 2 * RISE, "the figure was ${behind.max() * 1000} mm behind")
+        assertTrue(letGo in 1..still.size, "$letGo vertices went through the cloth")
+        solver.close()
     }
 
     private class Flown(val inTheAir: Int, val levels: Int)
@@ -138,6 +198,13 @@ class GpuCarryTest {
 
         /** The steps before the sheets come to the box. */
         const val IN_THE_AIR = 7
+
+        /** How far the figure rises in a step, how far its two parts are apart, and how far it may be behind, m. */
+        const val RISE = 1.0 / 300
+        const val PINCHED = 0.0525
+        const val HELD_BACK = 0.0001
+        const val RISING = 12
+        const val THROUGH = 30
 
         /** The share of the search distance within which rounding may leave a pair out. */
         const val EDGE = 1e-4

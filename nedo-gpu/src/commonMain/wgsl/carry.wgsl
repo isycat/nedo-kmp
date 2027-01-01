@@ -1,9 +1,11 @@
-// Carries the whole cloth along by one vector as a step begins, and with it the places its vertices were last searched at.
+// Carries everything along by one vector as a step begins, and with it the places its vertices were last searched at.
 // That takes nothing through anything: no two vertices come nearer to each other, and every list and every dividing plane
-// is as good as before. So none of the room that the last search left is used up by the way all of the cloth goes together,
+// is as good as before. So none of the room that the last search left is used up by the way that all goes together,
 // and a new search is due only once parts of it have moved apart. The NeDO reference has no such thing.
 //
-// The body is no part of this: it is met as planes, which hold wherever a vertex is.
+// A body that is met as planes is no part of this: they hold wherever a vertex is. One that the lists hold is carried like the
+// cloth, by the mean way of its own vertices. Cloth pinched between two of its parts can let it go on no further than the gaps
+// there, a fraction of a millimeter in a move, and would hold it back in every step that the figure walks or turns.
 @group(0) @binding(1) var<storage, read> wanted: array<i32>;
 @group(0) @binding(2) var<storage, read_write> reference: array<i32>;
 @group(0) @binding(3) var<storage, read_write> candidate: array<i32>;
@@ -48,6 +50,14 @@ fn thrown(v: u32) -> Point {
     );
 }
 
+// The way that a vertex is to go in the step.
+fn ahead_of(v: u32) -> vec3<f32> {
+    if (v < scene.cloth) {
+        return way(point(v), thrown(v));
+    }
+    return way(point(v), goal(v));
+}
+
 fn reach(v: u32) -> f32 {
     return scene.reach + extra_room(u32(reference[level_at(v)]));
 }
@@ -85,19 +95,23 @@ fn count_steps(first: u32, far: f32) {
 fn carry_sum(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     begin(lane);
     let v = id.x;
-    if (v < scene.cloth) {
-        let far = way(searched(v), goal(v));
-        let steps = vec3<i32>(clamp(far, vec3<f32>(-LONGEST_WAY), vec3<f32>(LONGEST_WAY)) / step_of_way());
-        atomicAdd(&part[0], steps.x);
-        atomicAdd(&part[1], steps.y);
-        atomicAdd(&part[2], steps.z);
-        if (length(far) > reach(v)) {
-            atomicAdd(&part[OUT_AS_IS], 1);
+    if (v < scene.points) {
+        var far = way(searched(v), goal(v));
+        if (with_body()) {
+            far = ahead_of(v);
+        } else if (length(far) > reach(v)) {
+            atomicAdd(&part[WORSE_AS_IS], 1);
+        }
+        if (v >= scene.cloth || !with_body()) {
+            let steps = vec3<i32>(clamp(far, vec3<f32>(-LONGEST_WAY), vec3<f32>(LONGEST_WAY)) / step_of_way());
+            atomicAdd(&part[0], steps.x);
+            atomicAdd(&part[1], steps.y);
+            atomicAdd(&part[2], steps.z);
         }
         if (v == 0u) {
-            atomicAdd(&part[COUNTED], 1);
+            atomicAdd(&part[COUNTED], select(1, 2, KEPT));
         }
-        count_steps(OUT_WITHIN, length(way(point(v), thrown(v))));
+        count_steps(OUT_WITHIN, length(ahead_of(v)));
     }
     hand_on(lane);
 }
@@ -106,11 +120,16 @@ fn carry_sum(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
 fn carry_try(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     begin(lane);
     let v = id.x;
-    if (v < scene.cloth) {
-        if (length(way(searched(v), goal(v)) - together()) > reach(v)) {
-            atomicAdd(&part[OUT_CARRIED], 1);
+    if (v < scene.points) {
+        let left = length(ahead_of(v) - together());
+        if (with_body()) {
+            if (v < scene.cloth) {
+                atomicAdd(&part[select(WORSE_CARRIED, WORSE_AS_IS, left < length(ahead_of(v)))], 1);
+            }
+        } else if (length(way(searched(v), goal(v)) - together()) > reach(v)) {
+            atomicAdd(&part[WORSE_CARRIED], 1);
         }
-        count_steps(OUT_WITHIN + MOST_STEPS, length(way(point(v), thrown(v)) - together()));
+        count_steps(OUT_WITHIN + MOST_STEPS, left);
     }
     hand_on(lane);
 }
@@ -118,7 +137,7 @@ fn carry_try(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
 @compute @workgroup_size(64)
 fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = id.x;
-    if (v >= scene.cloth || !is_carried()) {
+    if (v >= scene.points || !is_carried()) {
         return;
     }
     let ahead = together();

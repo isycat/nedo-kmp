@@ -35,11 +35,13 @@ public enum class Start {
  * @property selfContact whether cloth collides with cloth.
  * @property reuseContacts whether the list of possible contacts is kept from one time step to the next, and searched
  * again only once a vertex has gone as far as the list allows. Otherwise every time step begins with a search.
- * @property bodyAsPlanes whether the body is only the plane nearest each vertex when the step begins, as in `Solver`
- * of the NeDO reference: the body is then where it is going from the start of the step, and its triangles are not
- * among the possible contacts. Otherwise, as in the reference's `JointBody`, the planes are found again for every
- * proposal, and the body's triangles and the cloth's are kept from crossing. As planes the body costs less, and suits fine cloth
- * on a fast body. It may poke through triangles of the cloth that are large beside it, and does not suit tight garments.
+ * @property bodyAsPlanes whether the body is only the plane nearest each cloth vertex when the step begins, as in `Solver` of the
+ * NeDO reference. The body is then where it is going from the start of the step, and only the cloth's vertices are pushed out of it.
+ * That costs less, and is for fine cloth on a fast body. Off, as it is by default, the planes are found again for every proposal,
+ * and the body's triangles are among the possible contacts, as in the reference's `JointBody`: no triangle of either
+ * passes through the other, and the body waits for cloth in its way. That is for putting a garment on, for anything tight, and for
+ * a body whose triangles are as large as the cloth's or larger. With this on, a tight garment ends passing through
+ * itself or the body in hundreds of places. The README has what was measured.
  * @property exactRepeats whether the same run on the same GPU, browser and driver ends the same to the last bit. A GPU adds up
  * the forces on a vertex in another order every time, and sums of floats depend on that order. With this they are added in an
  * order that does not matter. The processor always repeats itself. Another GPU still differs in the last bits.
@@ -302,8 +304,8 @@ public class ClothSolver(
                 Start.ADAPTIVE -> ((state.previousVelocity[y] - state.velocity[y]) * dt).coerceIn(0.0, fall)
             }
         }
-        // The collider waits where it is while the cloth takes its first guess.
-        carried?.current?.copyInto(proposal, 3 * count)
+        // The collider sets off with the first guess, so that it may be there before the first proposal. In the reference it waits.
+        carried?.next?.copyInto(proposal, 3 * count)
         if (carried == null && collider != null && planes != null) {
             // Both the collider and the cloth may go their whole way before the planes are found again.
             collider.planes(candidate, planes, planeReach + collider.stride() + stride())
