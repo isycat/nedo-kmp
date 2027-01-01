@@ -3,9 +3,9 @@
 // that of its box's middle, and whoever looks for it looks as far as half its extent beyond the search distance.
 //
 // So that a few large primitives do not make every search look far, those over a set extent lie in cells of their own,
-// `LARGE_LOG` a side. Within each size the cloth's primitives come first and the body's follow in cells of their own,
-// so that the body need not look through itself, and so that the cells of each fit its own primitives: a body's triangles
-// are often several times as large as the cloth's.
+// `LARGE_LOG` a side. The cloth's primitives come first, small and large, and the body's follow in cells of their own, so
+// that the body need not look through itself, and so that the cells of each fit its own primitives: a body's triangles are
+// often several times as large as the cloth's.
 //
 // The grids have no edges: cell numbers wrap around along each axis, so cloth may be anywhere. Two cells that far apart
 // share a bucket, and what the other one holds is told apart by its box.
@@ -25,7 +25,7 @@ fn grid_cells() -> u32 {
 // The first cell of one size and part within a grid.
 fn grid_part(large: bool, part: u32) -> u32 {
     let small = 1u << (3u * scene.cells_log);
-    return select(part * small, grid_parts() * small + part * LARGE_CELLS, large);
+    return part * (small + LARGE_CELLS) + select(0u, small, large);
 }
 
 // How large the small triangles of the cloth, or for part 1 of the body, are at most, and how wide their cells.
@@ -131,7 +131,7 @@ const PUSHES: u32 = 0x80000000u;
 
 
 // The passes of a search: over all vertices, over all triangles and edges, over the cells of both grids as scan.wgsl
-// takes them, over all vertices and then all edges as they look for others (SEEKERS to a workgroup, see seekers.wgsl).
+// takes them, over all vertices and then the cloth's edges as they look for others (SEEKERS to a workgroup, see seekers.wgsl).
 const OVER_POINTS: u32 = 0u;
 const OVER_PRIMITIVES: u32 = 1u;
 const OVER_CELLS: u32 = 2u;

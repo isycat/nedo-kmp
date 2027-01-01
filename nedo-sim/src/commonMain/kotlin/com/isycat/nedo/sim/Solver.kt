@@ -34,7 +34,7 @@ public enum class Start {
  * @property gamma see [Truncation].
  * @property selfContact whether cloth collides with cloth.
  * @property reuseContacts whether the list of possible contacts is kept from one time step to the next, and searched
- * again only once a vertex has gone as far as the list allows. Otherwise every time step begins with a search.
+ * again only once a vertex has gone as far as the list allows, as in the reference. Otherwise every time step begins with a search.
  * @property bodyAsPlanes whether the body is only the plane nearest each cloth vertex when the step begins, as in `Solver` of the
  * NeDO reference. The body is then where it is going from the start of the step, and only the cloth's vertices are pushed out of it.
  * That costs less, and is for fine cloth on a fast body. Off, as it is by default, the planes are found again for every proposal,
@@ -54,7 +54,7 @@ public data class SolverSettings(
     val start: Start = Start.ADAPTIVE,
     val selfContact: Boolean = true,
     val tolerance: Double = 0.0,
-    val reuseContacts: Boolean = false,
+    val reuseContacts: Boolean = true,
     val bodyAsPlanes: Boolean = false,
     val exactRepeats: Boolean = false,
     val hitIterations: Int = if (bodyAsPlanes) 15 else 60,
@@ -195,6 +195,9 @@ public class ClothSolver(
     private val probeGradient = DoubleArray(3 * mesh.vertexCount)
     private val frame = StepFrame(inertial, started, planes, snapshot.pairs)
     private val planeReach = max(MIN_PLANE_REACH, PLANE_REACH_RADII * physics.bodyContactRadius)
+
+    /** How far a collider that the solve carries is looked for in this step, m: further where it goes fast over cloth. */
+    private var reachNow = planeReach
     private val report = StepReport()
     private val stiffness = DoubleArray(count)
     private var stiffnessKnown = false
@@ -220,7 +223,7 @@ public class ClothSolver(
         prepare(state, pins)
         report.iterations = 0
         while (report.iterations < settings.iterations) {
-            if (carried != null && planes != null) carried.planes(candidate, planes, planeReach)
+            if (carried != null && planes != null) carried.planes(candidate, planes, reachNow)
             energy.frictionLag = Lag.RECORD
             energy.evaluate(candidate, frame, gradient)
             energy.frictionLag = Lag.REPLAY
@@ -306,6 +309,8 @@ public class ClothSolver(
         }
         // The collider sets off with the first guess, so that it may be there before the first proposal. In the reference it waits.
         carried?.next?.copyInto(proposal, 3 * count)
+        val rush = carried?.stride() ?: 0.0
+        reachNow = if (rush > RUSH) max(planeReach, OVER * rush) else planeReach
         if (carried == null && collider != null && planes != null) {
             // Both the collider and the cloth may go their whole way before the planes are found again.
             collider.planes(candidate, planes, planeReach + collider.stride() + stride())
@@ -406,7 +411,7 @@ public class ClothSolver(
     /** Carries what every contact has given by the end of this step over to the next. */
     private fun hold() {
         if (collider != null && planes != null) {
-            if (carried != null) carried.planes(candidate, planes, planeReach)
+            if (carried != null) carried.planes(candidate, planes, reachNow)
             planes.held.copyInto(heldBefore)
         }
         energy.hold(candidate, frame)
@@ -423,5 +428,9 @@ public class ClothSolver(
         /** The collider's planes are looked for within this many contact radii, and never less than this distance, m. */
         const val PLANE_REACH_RADII = 4.0
         const val MIN_PLANE_REACH = 0.01
+
+        /** A carried collider that goes further than this in a step, m, is looked for within [OVER] times its way. As on the GPU. */
+        const val RUSH = 0.016
+        const val OVER = 1.5
     }
 }

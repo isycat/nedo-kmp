@@ -231,7 +231,7 @@ internal class GpuSearch(
         OVER_POINTS -> groups(mesh.vertexCount)
         OVER_PRIMITIVES -> groups(maxOf(mesh.faceCount + mesh.edgeCount, mesh.vertexCount))
         OVER_CELLS -> groups(cells, Scan.BLOCK)
-        OVER_SEEKERS -> groups(mesh.vertexCount, seekers) + groups(mesh.edgeCount, seekers)
+        OVER_SEEKERS -> groups(mesh.vertexCount, seekers) + groups(mesh.clothEdgeCount, seekers)
         OVER_STRIDES -> striders
         else -> 2 * groups(pairLimit, SORTERS)
     }

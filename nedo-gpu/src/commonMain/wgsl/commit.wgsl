@@ -101,6 +101,10 @@ fn commit(@builtin(global_invocation_id) id: vec3<u32>) {
         d *= bitcast<f32>(shares[v]);
     }
     shares[v] = bitcast<u32>(1.0);
+    if (v >= scene.cloth) {
+        // After a hard hit the body's vertices go together. See MOVES_OF_HIT.
+        d *= min(1.0, scene.body_move / max(length(d), SMALL));
+    }
     let reach = scene.reach + extra_room(u32(reference[level_at(v)]));
     let a = dot(d, d);
     var budget = 1.0;

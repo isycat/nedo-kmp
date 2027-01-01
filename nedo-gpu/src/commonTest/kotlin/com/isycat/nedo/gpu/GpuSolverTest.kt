@@ -18,6 +18,7 @@ import com.isycat.nedo.weights.PublishedWeights
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -140,6 +141,48 @@ class GpuSolverTest {
         val pushed = (0 until count).count { v -> (0 until collider.parts).any { part -> depth(x, planes, v, part) > 0.0 } }
         println("with $pushed of $count vertices pushed by the body, the GPU's gradient differs by at most $worst of its root mean square")
         assertTrue(pushed > count / 4, "only $pushed vertices touch the body")
+        assertTrue(worst < 1e-3, "the gradients differ by $worst of their root mean square")
+        solver.close()
+    }
+
+    @Test
+    fun looksForTheBodyOneAfterAnotherFindWhatEachWouldByItself(): GpuTestResult = gpuTest { gpu ->
+        val physics = Physics()
+        val collider = boxes()
+        val random = Random(5)
+        // Every vertex wanders by itself, some by micrometres a look and some by millimetres, in and out of the boxes.
+        // Half of them are mostly out of reach of them.
+        val x = DoubleArray(3 * count) { rest[it] + (if (it / 3 % 2 == 0) 0.02 else 0.08) * (random.nextDouble() - 0.5) }
+        val started = x.copyOf()
+        val speed = DoubleArray(count) { 1e-6 * 10.0.pow(3.5 * random.nextDouble()) }
+        val energy = ClothEnergy(model, physics, CollisionMesh.of(model.topology, collider.topology))
+        val solver = GpuSolver(gpu, model, physics, SolverSettings(), PublishedWeights.load(), started, collider)
+        val planes = BodyPlanes(count, collider.parts)
+        var worst = 0.0
+        var reach = 0.01
+        for (look in 0 until LOOKS) {
+            for (i in x.indices) x[i] += 2 * speed[i / 3] * (random.nextDouble() - 0.5)
+            if (look % POSE_EVERY == POSE_EVERY - 1) {
+                // Once over vertices that are deeper in it then than it is looked for, and back.
+                val way = if (look < LOOKS / 2) 0.014 else -0.013
+                collider.moveTo(DoubleArray(collider.next.size) { collider.next[it] + way })
+                checkNotNull(solver.body).send()
+                // Going this fast, it is looked for further.
+                reach = 1.5 * sqrt(3.0) * abs(way)
+            }
+            collider.planes(x, planes, reach)
+            val expected = DoubleArray(3 * (count + collider.topology.vertexCount))
+            energy.evaluate(x + collider.current, StepFrame(started, started + collider.current, planes), expected)
+            gpu.write(solver.candidate, Points.pack(x))
+            gpu.write(solver.inertial, Points.pack(started))
+            val encoder = gpu.encoder()
+            solver.evaluate(encoder)
+            encoder.submit()
+            val gradient = gpu.floats(solver.optimizer.gradient, 3 * count)
+            val scale = sqrt((0 until 3 * count).sumOf { expected[it] * expected[it] } / (3 * count))
+            worst = maxOf(worst, (0 until 3 * count).maxOf { abs(gradient[it] - expected[it]) } / scale)
+        }
+        println("after $LOOKS looks that follow one another, the GPU's gradient differs by at most $worst of its root mean square")
         assertTrue(worst < 1e-3, "the gradients differ by $worst of their root mean square")
         solver.close()
     }
@@ -289,6 +332,10 @@ class GpuSolverTest {
 
     private companion object {
         const val STEPS = 6
+
+        /** How many looks for the body follow one another, and after how many it has moved. */
+        const val LOOKS = 60
+        const val POSE_EVERY = 20
 
         /**
          * Proposals in a time step that solve a held sheet's step far enough for two solvers to be compared. With half as

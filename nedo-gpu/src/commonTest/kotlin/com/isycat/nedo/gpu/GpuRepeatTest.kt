@@ -34,7 +34,15 @@ class GpuRepeatTest {
     /** A list may run out of room in the middle of a step, when the optimizer has already moved on what it remembers. */
     @Test
     fun aStepTakenAgainEndsAsIfItHadHadRoom(): GpuTestResult = gpuTest { gpu ->
-        val settings = SolverSettings(iterations = 5, queryRadius = 0.008, filterRings = 1, bodyAsPlanes = true, exactRepeats = true)
+        // Every step searches. A list that is kept would be searched anew only for the step that is taken again.
+        val settings = SolverSettings(
+            iterations = 5,
+            queryRadius = 0.008,
+            filterRings = 1,
+            bodyAsPlanes = true,
+            exactRepeats = true,
+            reuseContacts = false,
+        )
         val whole = fall(gpu, settings)
         val again = fall(gpu, settings, stopped = 3)
         for (step in whole.indices) {

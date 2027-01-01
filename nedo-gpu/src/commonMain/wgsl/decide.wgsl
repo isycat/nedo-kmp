@@ -57,7 +57,7 @@ fn decide_on(is_asked: bool) {
     allow(OVER_POINTS, select(0u, groups(scene.points), search));
     allow(OVER_PRIMITIVES, select(0u, groups(max(primitives, scene.points)), search));
     allow(OVER_CELLS, select(0u, groups_of(CELLS_A_GROUP, cells), search));
-    allow(OVER_SEEKERS, select(0u, groups_of(SEEKERS, scene.points) + groups_of(SEEKERS, scene.all_edges), search));
+    allow(OVER_SEEKERS, select(0u, groups_of(SEEKERS, scene.points) + groups_of(SEEKERS, scene.edges), search));
     allow(OVER_STRIDES, select(0u, scene.striders, search));
     if (!search) {
         allow(OVER_PAIRS, 0u);

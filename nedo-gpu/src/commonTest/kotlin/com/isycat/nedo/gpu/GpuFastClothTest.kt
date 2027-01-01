@@ -75,7 +75,8 @@ class GpuFastClothTest {
     /** How a ball at 8 m/s throws sheets about takes more proposals to work out than the usual few, and one at 1 m/s doesn't. */
     @Test
     fun aStepWithAFastHitTakesMoreProposals(): GpuTestResult = gpuTest { gpu ->
-        val exact = settings.copy(exactRepeats = true, hitIterations = 0)
+        // Every step searches: with lists that are kept, the run with few proposals, here to compare with, goes in deeper than any may.
+        val exact = settings.copy(exactRepeats = true, hitIterations = 0, reuseContacts = false)
         val more = exact.copy(hitIterations = settings.hitIterations)
         val slow = listOf(exact, more).map { run(gpu, "a ball at 1 m/s", dart(1.0), settings = it) }
         assertTrue(slow[0].contentEquals(slow[1]), "a slow hit took more proposals")

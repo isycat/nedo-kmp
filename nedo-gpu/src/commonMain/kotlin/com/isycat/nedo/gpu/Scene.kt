@@ -54,6 +54,9 @@ internal enum class SceneValue(val real: Boolean = false) {
     /** The time step, s. */
     DT(real = true),
 
+    /** The furthest that a vertex of a body that the solve carries may go in one move, m. */
+    BODY_MOVE(real = true),
+
     /** m/s², along -y. */
     GRAVITY(real = true),
 

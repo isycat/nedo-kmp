@@ -51,11 +51,17 @@ internal class GpuBody(
     /** What every contact had given when the last step began. */
     val heldBefore: GpuBuffer = gpu.buffer("held by the body a step ago", held.bytes)
 
-    /** Two numbers of four per cloth vertex and part. See body_planes.wgsl. */
-    val planes: GpuBuffer = gpu.buffer("body planes", 4L * PLANE * clothVertices * collider.parts)
+    /** Two numbers of four per cloth vertex and part, and then four more that later looks go by. See body_planes.wgsl. */
+    val planes: GpuBuffer = gpu.buffer("body planes", 4L * 3 * PLANE * clothVertices * collider.parts)
 
-    /** The distance within which the body is looked for and the width of the grid's cells, m. */
-    private val frame = gpu.buffer("body grid frame", 8L)
+    /**
+     * The distance within which the body is looked for and the width of the grid's cells, m, the number of the pose, and how
+     * far it is from the last one at most, m.
+     */
+    private val frame = gpu.buffer("body grid frame", 16L)
+
+    /** Counts the poses, so that what was found for one is not taken for another. */
+    private var poses = 0
     private val cellsLog = (log2(CELLS_PER_FACE.toDouble() * topology.faceCount) / 3).roundToInt().coerceIn(MIN_CELLS_LOG, MAX_CELLS_LOG)
     private val cells = 1 shl 3 * cellsLog
     private val tally = gpu.buffer("body cell counts", 4L * cells)
@@ -83,7 +89,7 @@ internal class GpuBody(
         gpu.write(held, FloatArray(3 * clothVertices * collider.parts))
         gpu.write(heldBefore, FloatArray(3 * clothVertices * collider.parts))
         gpu.write(tally, IntArray(cells))
-        gpu.write(planes, FloatArray(PLANE * clothVertices * collider.parts))
+        gpu.write(planes, FloatArray(3 * PLANE * clothVertices * collider.parts))
         send()
         val names = "const PARTS: u32 = ${collider.parts}u;\nconst BODY_CELLS_LOG: u32 = ${cellsLog}u;\n" +
             "const BODY_FACE_COUNT: u32 = ${topology.faceCount}u;\nconst BODY_BALLS: u32 = ${BALL * topology.faceCount}u;\n" + lists.names
@@ -123,8 +129,8 @@ internal class GpuBody(
 
     /**
      * How many entries the grid's lists can come to. A triangle's box is as wide as its longest side and twice the
-     * reach at most, and a cell as wide as the mean side and twice the reach, so however far that is, a box spans no
-     * more cells than its side is mean sides, and two. The sides may grow by [STRETCH] as the body moves.
+     * reach at most, and a cell [WIDTH] times as wide as the mean side and twice the reach, so however far that is, a box spans no
+     * more cells than its side is mean sides by [WIDTH], and two. The sides may grow by [STRETCH] as the body moves.
      */
     private fun itemRoom(): Int {
         val lengths = edgeLengths()
@@ -134,7 +140,7 @@ internal class GpuBody(
             longest[h / 3] = max(longest[h / 3], lengths[edgeOf.getValue(Lists.ends(topology.faces, h))])
         }
         return longest.sumOf { side ->
-            val across = max(1.0, STRETCH * side / meanEdge).toInt() + 2
+            val across = (max(1.0, STRETCH * side / meanEdge) / WIDTH).toInt() + 2
             minOf(across * across * across, cells)
         }
     }
@@ -168,9 +174,14 @@ internal class GpuBody(
     fun moved(stride: Double, jolt: Double) {
         this.stride = stride
         this.jolt = jolt
-        // The cloth may stay where it is while the body goes its whole way.
-        val within = if (look.once) look.reach + stride else look.reach
-        gpu.write(frame, floatArrayOf(within.toFloat(), (2 * within + meanEdge).toFloat()))
+        val within = when {
+            // The cloth may stay where it is while the body goes its whole way.
+            look.once -> look.reach + stride
+            stride > RUSH -> max(look.reach, OVER * stride)
+            else -> look.reach
+        }
+        poses = poses % MOST_POSES + 1
+        gpu.write(frame, floatArrayOf(within.toFloat(), (WIDTH * (2 * within + meanEdge)).toFloat(), poses.toFloat(), stride.toFloat()))
         unsorted = true
     }
 
@@ -273,6 +284,21 @@ internal class GpuBody(
     private companion object {
         /** Numbers for the plane of a vertex and a part, and for the ball around a triangle. */
         const val PLANE = 8
+
+        /**
+         * How far a body that the solve carries is looked for where it goes over [RUSH], as a share of how far it goes in the step. Cloth
+         * that it goes over must be found however deep that lies in the pose, or only the body's own vertices push it on, and they wait.
+         */
+        const val OVER = 1.5
+
+        /**
+         * How wide a cell of the body's grid is, as a share of how wide the box of a triangle of middling size is. Narrower ones list
+         * fewer triangles each and take longer to fill.
+         */
+        const val WIDTH = 0.65
+
+        /** Every whole number up to this is itself as a 32-bit float. */
+        const val MOST_POSES = 1 shl 24
         const val BALL = 4
         const val CELLS_PER_FACE = 4
         const val MIN_CELLS_LOG = 3

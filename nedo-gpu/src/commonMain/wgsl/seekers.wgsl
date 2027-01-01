@@ -1,7 +1,7 @@
 // Finds the pairs whose boxes are within the search distance of each other: every vertex against the triangles, and
-// every edge against the edges that come after it in the grid. The first of the two halves of the search, as the broad
-// phase of the NeDO reference's `CountingEngine` (`nedo/collision/counting.py`): it reads little but boxes, and leaves
-// measuring to pairs.wgsl.
+// every edge of the cloth against the edges that come after it in the grid. The first of the two halves of the search,
+// as the broad phase of the NeDO reference's `CountingEngine` (`nedo/collision/counting.py`): it reads little but boxes,
+// and leaves measuring to pairs.wgsl.
 //
 // This is what both ways to look have in common: who looks, what it looks through and what it compares. The rest of the
 // program has `look_for`, which lets some invocations of a workgroup look for one seeker: see seek_by_team.wgsl and seek.wgsl.
@@ -169,14 +169,14 @@ fn face_grid() -> Grid {
 }
 
 // The same for the edge at a place in the order of cells. Edges look in that order, and only at those after them, so that
-// each pair is found once.
+// each pair is found once. The body's come after all of the cloth's, so only the cloth's have to look.
 fn edge_seeker(at: u32) -> Seeker {
-    let edge = names[min(at, scene.all_faces + scene.all_edges - 1u)];
+    let edge = names[min(at, scene.all_faces + scene.edges - 1u)];
     let a = point(edge.x);
     let b = point(edge.y);
     let extra = vec3<i32>(extra_units(max(level(edge.x), level(edge.y))));
     return seeker_of(
-        at, CONTROL_EDGE_CANDIDATES, edge.xy, edge.z < scene.edges,
+        at, CONTROL_EDGE_CANDIDATES, edge.xy, true,
         min(units_below(a), units_below(b)) - extra, max(units_above(a), units_above(b)) + extra, at + 1u,
     );
 }
@@ -204,7 +204,7 @@ fn seek(@builtin(global_invocation_id) id: vec3<u32>, me: Lane) {
         let edge = (group - vertex_groups) * SEEKERS + team_of(me);
         seeker = edge_seeker(scene.all_faces + edge);
         grid = edge_grid();
-        is_there = edge < scene.all_edges;
+        is_there = edge < scene.edges;
     }
     look_for(seeker, is_there, grid, me);
 }

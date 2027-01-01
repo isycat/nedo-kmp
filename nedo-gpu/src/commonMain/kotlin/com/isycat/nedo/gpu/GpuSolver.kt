@@ -78,6 +78,9 @@ public class GpuSolver internal constructor(
     /** Before which step a body that the solve carries last changed its way by over [HIT]: the GPU need not find out by itself. */
     private var struckIn = -HIT_FOR - 1
 
+    /** How far the scene lets a vertex of the body go in a move: see [MOVES_OF_HIT]. */
+    private var bodyMove = Double.MAX_VALUE
+
     /** Whether any cloth was fast when last heard of, or may have been made fast since. */
     private var clothMayBeFast = false
 
@@ -266,6 +269,7 @@ public class GpuSolver internal constructor(
     /** Changes the time step and the forces from the next recorded step on. Stitches pull as [model] now says. */
     public fun set(physics: Physics) {
         scene[SceneValue.DT] = physics.dt
+        scene[SceneValue.BODY_MOVE] = Double.MAX_VALUE
         scene[SceneValue.GRAVITY] = physics.gravity
         scene[SceneValue.KEEP] = exp(-physics.dampingRate * physics.dt)
         scene[SceneValue.STITCH_STIFFNESS] = model.stitches.stiffness
@@ -378,6 +382,8 @@ public class GpuSolver internal constructor(
      */
     public fun step(encoder: GpuEncoder, proposing: (Int) -> Unit = {}) {
         encoder.copy(positions, before, positions.bytes)
+        val hit = mayBeHit()
+        if (heldBack != null) goTogether()
         if (!holds) pairs.forget(encoder)
         predict.run(encoder)
         setOff?.run(encoder)
@@ -401,7 +407,7 @@ public class GpuSolver internal constructor(
         }
         repeat(settings.iterations) { propose(encoder, it, ask(it, settings.iterations), proposing) }
         heldBack?.run(encoder)
-        if (mayBeHit()) settleHit(encoder, proposing)
+        if (hit) settleHit(encoder, proposing)
         recorded++
         if (holds) {
             body?.keep(encoder)
@@ -459,7 +465,7 @@ public class GpuSolver internal constructor(
 
     /** Whether cloth may be hit fast in the step being recorded or was not long ago, as far as is known here. */
     private fun mayBeHit(): Boolean {
-        if (body != null && body.jolt() > HIT) {
+        if (body != null && (body.jolt() > HIT || (heldBack != null && body.stride > RUSH))) {
             hitIn = recorded
             if (heldBack != null) {
                 struckIn = recorded
@@ -467,6 +473,17 @@ public class GpuSolver internal constructor(
             }
         }
         return recorded - hitIn < HIT_FOR || (gpu.leavesOut && settings.exactRepeats)
+    }
+
+    /** Lets the vertices of a body that the solve carries go no further in a move than [MOVES_OF_HIT] says, where it hits cloth fast. */
+    private fun goTogether() {
+        val stride = body?.stride ?: 0.0
+        val slowly = recorded - struckIn < HIT_FOR && stride > FAST && settings.hitIterations >= 2 * MOVES_OF_HIT
+        val move = if (slowly) stride / MOVES_OF_HIT else Double.MAX_VALUE
+        if (move == bodyMove) return
+        bodyMove = move
+        scene[SceneValue.BODY_MOVE] = move
+        scene.write()
     }
 
     /**
@@ -585,6 +602,15 @@ public class GpuSolver internal constructor(
          */
         const val FALL = 0.004
 
+        /**
+         * In how many moves, at the least, a body that the solve carries goes the way of a step in which it hits cloth fast. At 8 m/s it
+         * goes two edges of its mesh in a step. Where cloth stops one vertex and its neighbours go on, the body's surface folds over
+         * that cloth, and neither gets out again, however many proposals follow: what is cut of a move is cut of all of it, and
+         * not only of the part that is in the way. Step by step the vertex then falls behind, up to [LET_GO]. In small moves the cloth
+         * is pushed aside before any neighbour is that far ahead. In 10 moves, 3 of 6 such steps still end so, in 20 or more none of 8.
+         */
+        const val MOVES_OF_HIT = 30
+
         /** How many steps are taken with more proposals from a hit on. */
         const val HIT_FOR = 60
 
@@ -635,6 +661,12 @@ private fun <A : Any, B : Any> together(first: ((A) -> Unit) -> Unit, second: ((
  * reference: held back without end, it would pull its triangles so long that every search finds millions of pairs.
  */
 internal const val LET_GO = 0.04
+
+/**
+ * A body that the solve carries may hit cloth in any step in which it goes further than this, m, however evenly: only by its being
+ * held back would that be known, and then it has gone past the cloth's first vertex. In a dance nothing goes over 13 mm in a step.
+ */
+internal const val RUSH = 0.016
 
 /** The collider is looked for within this many contact radii, and never less than this distance, m. */
 private const val PLANE_REACH_RADII = 4.0

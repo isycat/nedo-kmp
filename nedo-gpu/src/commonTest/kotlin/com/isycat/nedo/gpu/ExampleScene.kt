@@ -308,6 +308,7 @@ private fun setting(name: String): String? = asked(name)
  */
 private class Drawn(private val example: Example) {
     private val every = setting("NEDO_DRAWN")?.toInt() ?: 0
+    private val selves by lazy { Intersections(CollisionMesh.of(example.model.topology)) }
     private val meetings by lazy { Intersections(CollisionMesh.of(example.model.topology, example.carried.topology)) }
     private val told by lazy { example.collider() }
 
@@ -319,13 +320,14 @@ private class Drawn(private val example: Example) {
         val behind = DoubleArray((x.size - cloth) / 3) { v ->
             sqrt((0 until 3).sumOf { (x[cloth + 3 * v + it] - told.next[3 * v + it]).let { d -> d * d } })
         }
+        val letGo = suspendCoroutine { waiting -> solver.searched { waiting.resume(it.letGo) } }
         println(
             "EXAMPLE drawn after step $step: ${meetings.count(
                 x,
             )} crossings, and ${meetings.count(x.copyOf(cloth) + told.next)} with the body as it " +
                 "was told to go, which is at most ${1000 * behind.max()} mm on, over 1 mm at ${behind.count {
                     it > 0.001
-                }} of ${behind.size} vertices",
+                }} of ${behind.size} vertices, ${selves.count(x.copyOf(cloth))} of the crossings cloth with cloth, let go so far $letGo",
         )
     }
 }
