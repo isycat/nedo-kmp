@@ -153,7 +153,7 @@ the turns, with the lowest and highest behind it.
 
 What to know before quoting these:
 
-- They are with `bodyAsPlanes` on, NeDO's own way for that scene. The default way does more, and has not been timed on a card.
+- They are with `bodyAsPlanes` on, NeDO's own way for that scene. The default way does more and takes longer, and is not in the table.
 - One card and one scene, `two-layers`. They say nothing about other scenes, which have not been timed beside NeDO's code.
 - Vulkan and WebGPU outside a browser use the card's matrix cores, which Chrome does not offer to a page. A card without
   them will be slower than the first table says.

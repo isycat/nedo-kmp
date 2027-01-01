@@ -65,6 +65,9 @@ public class GpuSolver internal constructor(
     private var holds = physics.frictionHolds
     private var dt = physics.dt
 
+    /** How many proposals a step makes: [goOnWith] changes it. */
+    private var proposals = settings.iterations
+
     /** Whether contacts were last searched by [rest], with nothing recorded since that moves the cloth: the next step need not search. */
     private var rested = false
 
@@ -216,7 +219,7 @@ public class GpuSolver internal constructor(
         Shaders.AIM, "aim", solved, "rrrrrw",
         candidate, optimizer.update, inertial, optimizer.pinnedBuffer, body?.pose ?: noBody, wanted,
     )
-    private val firstMove = make.pass(
+    internal val firstMove = make.pass(
         COMMITTING, "commit", solved, "rrwwwwrr",
         wanted, reference, candidate, firstMoves, control, pairs.shares, inertial, before,
     )
@@ -286,6 +289,19 @@ public class GpuSolver internal constructor(
         scene.write()
         dt = physics.dt
         holds = physics.frictionHolds
+    }
+
+    /**
+     * Solves every step recorded from now on with [settings], the cloth starting still from where it is by then. False, with nothing changed, where more of them differs from those
+     * the solver was made with than the number of proposals: another solver is needed then. No tolerance is heeded here.
+     */
+    public fun goOnWith(settings: SolverSettings): Boolean {
+        val known = this.settings.copy(iterations = settings.iterations, tolerance = settings.tolerance)
+        if (settings != known) return false
+        proposals = settings.iterations
+        setVelocity(DoubleArray(3 * count))
+        gpu.write(previousVelocity, FloatArray(3 * count) + optimizer.nothing())
+        return true
     }
 
     /**
@@ -405,7 +421,7 @@ public class GpuSolver internal constructor(
         repeat((if (fast) FIRST_GUESS_MOVES else SLOW_FIRST_GUESS_MOVES) - 1) {
             search.ifSearched(encoder) { advance(encoder, again = true) { firstMoveAgain.run(encoder) } }
         }
-        repeat(settings.iterations) { propose(encoder, it, ask(it, settings.iterations), proposing) }
+        repeat(proposals) { propose(encoder, it, ask(it, proposals), proposing) }
         heldBack?.run(encoder)
         if (hit) settleHit(encoder, proposing)
         recorded++
@@ -422,7 +438,7 @@ public class GpuSolver internal constructor(
      * decides (hit.wgsl). Where it can't leave work out, every step gets them that has them recorded.
      */
     private fun settleHit(encoder: GpuEncoder, proposing: (Int) -> Unit) {
-        if (settings.hitIterations <= settings.iterations) return
+        if (settings.hitIterations <= proposals) return
         if (gpu.leavesOut && recorded - struckIn >= HIT_FOR) weighHit.run(encoder)
         search.forget(encoder)
         // The last usual proposal is not followed by a search where the next step begins with one.
@@ -430,7 +446,7 @@ public class GpuSolver internal constructor(
             val asking = if (heldBack == null) GpuSearch.Ask.MANY else GpuSearch.Ask.ANY
             encoder.onlyIf(hit) { search.searchIfAsked(encoder, asking, ahead = false) }
         }
-        for (more in settings.iterations until settings.hitIterations) {
+        for (more in proposals until settings.hitIterations) {
             encoder.onlyIf(hit) { propose(encoder, more, ask(more, settings.hitIterations), proposing) }
         }
     }
@@ -465,7 +481,9 @@ public class GpuSolver internal constructor(
 
     /** Whether cloth may be hit fast in the step being recorded or was not long ago, as far as is known here. */
     private fun mayBeHit(): Boolean {
-        if (body != null && (body.jolt() > HIT || (heldBack != null && body.stride > RUSH))) {
+        val jolted = body != null && body.jolt() > HIT
+        val rushed = body != null && heldBack != null && body.stride > RUSH
+        if (jolted || rushed) {
             hitIn = recorded
             if (heldBack != null) {
                 struckIn = recorded
@@ -498,22 +516,6 @@ public class GpuSolver internal constructor(
         sewing -> GpuSearch.Ask.ANY
         proposal == proposals - 1 || proposal % PATIENCE == 1 -> GpuSearch.Ask.MANY
         else -> GpuSearch.Ask.FAST
-    }
-
-    /**
-     * Records one move of the candidate toward where it is wanted, as far as is safe, and the search that follows
-     * if [ask] has it, which looks [ahead] of the cloth or not. See [GpuSearch.searchIfAsked].
-     */
-    internal fun advance(
-        encoder: GpuEncoder,
-        again: Boolean = false,
-        ask: GpuSearch.Ask? = GpuSearch.Ask.ANY,
-        ahead: Boolean = true,
-        move: () -> Unit = { firstMove.run(encoder) },
-    ) {
-        pairs.divide(encoder, again)
-        move()
-        if (ask != null) search.searchIfAsked(encoder, ask, ahead)
     }
 
     override fun close() {
@@ -698,4 +700,20 @@ private fun GpuSolver.evaluateMoved(encoder: GpuEncoder) {
         elastic.evaluate(encoder)
     }
     if (!pairs.early) pairs.push(encoder, moved = true)
+}
+
+/**
+ * Records one move of the candidate toward where it is wanted, as far as is safe, and the search that follows
+ * if [ask] has it, which looks [ahead] of the cloth or not. See [GpuSearch.searchIfAsked].
+ */
+internal fun GpuSolver.advance(
+    encoder: GpuEncoder,
+    again: Boolean = false,
+    ask: GpuSearch.Ask? = GpuSearch.Ask.ANY,
+    ahead: Boolean = true,
+    move: () -> Unit = { firstMove.run(encoder) },
+) {
+    pairs.divide(encoder, again)
+    move()
+    if (ask != null) search.searchIfAsked(encoder, ask, ahead)
 }

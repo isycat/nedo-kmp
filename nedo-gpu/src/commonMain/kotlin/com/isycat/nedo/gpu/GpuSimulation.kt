@@ -1,6 +1,7 @@
 package com.isycat.nedo.gpu
 
 import com.isycat.nedo.sim.Simulation
+import com.isycat.nedo.sim.SolverSettings
 import com.isycat.nedo.sim.Standing
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -24,17 +25,28 @@ internal class GpuSimulation(
     private var made: GpuSolver? = null
     private var searches = 0
 
+    /** How many times the settings have changed. Looks at steps that were solved with earlier ones are passed over. */
+    private var changes = 0
+
     /** How many steps the GPU was handed, less those that met a list with no room and were given up. */
     private var handed = 0
     private val underWay = ArrayDeque<Look>()
 
     override suspend fun advance(): Standing {
-        val look = next(made ?: make().also { made = it })
+        val solver = made ?: make().also { made = it }
+        var look = next(solver)
+        while (look.changes < changes) look = next(solver)
         val found = look.found
         val since = found.searches - searches
         searches = found.searches
         val cloth = look.all.copyOf(3 * count)
         return Standing(cloth, look.velocity, look.forces, found.steps, since, found.vertexPairs + found.edgePairs)
+    }
+
+    override fun goOnWith(settings: SolverSettings): Boolean {
+        if (made?.goOnWith(settings) != true) return false
+        changes++
+        return true
     }
 
     /** The next look at the cloth. The one after it is handed over before this one is waited for, so that the GPU never is. */
@@ -71,15 +83,15 @@ internal class GpuSimulation(
         solver.rest(encoder)
         encoder.submit()
         handed += stepsALook
-        return Look(solver)
+        return Look(solver, changes)
     }
 
     override fun close() {
         made?.close()
     }
 
-    /** What [solver] is asked for after the steps handed over last. Its answers arrive in any order. */
-    private class Look(solver: GpuSolver) {
+    /** What [solver] is asked for after the steps handed over last, and its settings' number of [changes]. Its answers arrive in any order. */
+    private class Look(solver: GpuSolver, val changes: Int) {
         var all = DoubleArray(0)
             private set
         var forces = DoubleArray(0)

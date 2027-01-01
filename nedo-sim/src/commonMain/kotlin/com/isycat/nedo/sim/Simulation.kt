@@ -50,6 +50,13 @@ public interface Simulation : AutoCloseable {
      * @throws IllegalStateException when the cloth can not be advanced, saying why.
      */
     public suspend fun advance(): Standing
+
+    /**
+     * Goes on with [settings] in place of those it was started with, from where the cloth is, and still, as when another
+     * simulation is started there, but without setting anything up again. [advance] tells of steps solved so from now on. A few
+     * that were under way already may come before them, and count. False, with nothing changed, where that can't be done: start another then.
+     */
+    public fun goOnWith(settings: SolverSettings): Boolean = false
 }
 
 /** Starts simulations: on the processor with [ProcessorSimulator], or on a GPU. */
