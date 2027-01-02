@@ -67,8 +67,8 @@ internal class GpuBody(
     private val tally = gpu.buffer("body cell counts", 4L * cells)
     private val starts = gpu.buffer("body cell starts", Scan.startsBytes(cells))
     private val sums = gpu.buffer("body run sums", Scan.sumsBytes(cells))
-    private val items = gpu.buffer("body cell items", 4L * (BALL * topology.faceCount + itemRoom()))
     private val lists = Lists(topology, collider.partOf)
+    private val items = gpu.buffer("body cell items", 4L * (BALL * topology.faceCount + itemRoom()))
     private val mesh = gpu.buffer("body mesh", 4L * lists.numbers.size)
     private val sort: List<Pass>
     private val find: Pass
@@ -129,13 +129,13 @@ internal class GpuBody(
         )
     }
 
-    private fun edgeLengths(): List<Double> = List(topology.edgeCount) { e ->
-        sqrt(
-            (0 until 3).sumOf { axis ->
-                val along = collider.next[3 * topology.edges[2 * e] + axis] - collider.next[3 * topology.edges[2 * e + 1] + axis]
-                along * along
-            },
-        )
+    private fun edgeLengths() = DoubleArray(topology.edgeCount) { e ->
+        var square = 0.0
+        for (axis in 0 until 3) {
+            val along = collider.next[3 * topology.edges[2 * e] + axis] - collider.next[3 * topology.edges[2 * e + 1] + axis]
+            square += along * along
+        }
+        sqrt(square)
     }
 
     /**
@@ -146,9 +146,8 @@ internal class GpuBody(
     private fun itemRoom(): Int {
         val lengths = edgeLengths()
         val longest = DoubleArray(topology.faceCount)
-        val edgeOf = Lists.edgesByEnds(topology)
         for (h in topology.faces.indices) {
-            longest[h / 3] = max(longest[h / 3], lengths[edgeOf.getValue(Lists.ends(topology.faces, h))])
+            longest[h / 3] = max(longest[h / 3], lengths[lists.faceEdges[h]])
         }
         return longest.sumOf { side ->
             val across = (max(1.0, STRETCH * side / meanEdge) / WIDTH).toInt() + 2
@@ -258,9 +257,11 @@ internal class GpuBody(
         val numbers: IntArray
         val names: String
 
+        /** The edge from each corner of each triangle to the triangle's next. */
+        val faceEdges: IntArray
+
         init {
-            val edgeOf = edgesByEnds(topology)
-            val faceEdges = IntArray(topology.faces.size) { edgeOf.getValue(ends(topology.faces, it)) }
+            faceEdges = edgesOf(topology)
             val around = rows(topology.vertexCount, topology.faces) { it }
             val beside = rows(topology.edgeCount, faceEdges) { it / 3 }
             val lists = listOf(
@@ -294,15 +295,26 @@ internal class GpuBody(
         }
 
         companion object {
-            /** The two ends, the lower first, of the half-edge from corner [half] of [faces] to the triangle's next. */
-            fun ends(faces: IntArray, half: Int): Pair<Int, Int> {
-                val a = faces[half]
-                val b = faces[half - half % 3 + (half % 3 + 1) % 3]
-                return minOf(a, b) to maxOf(a, b)
+            /**
+             * The edge of every half-edge of the triangles, looked up among those that share its lower end: O(F + E), and nothing is
+             * allocated for each, as it is made anew for every simulation.
+             */
+            private fun edgesOf(topology: Topology): IntArray {
+                val edges = topology.edges
+                val start = IntArray(topology.vertexCount + 1)
+                for (e in 0 until topology.edgeCount) start[minOf(edges[2 * e], edges[2 * e + 1]) + 1]++
+                for (v in 0 until topology.vertexCount) start[v + 1] += start[v]
+                val next = start.copyOf()
+                val sharing = IntArray(topology.edgeCount)
+                for (e in 0 until topology.edgeCount) sharing[next[minOf(edges[2 * e], edges[2 * e + 1])]++] = e
+                return IntArray(topology.faces.size) { half ->
+                    val a = topology.faces[half]
+                    val b = topology.faces[half - half % 3 + (half % 3 + 1) % 3]
+                    var at = start[minOf(a, b)]
+                    while (maxOf(edges[2 * sharing[at]], edges[2 * sharing[at] + 1]) != maxOf(a, b)) at++
+                    sharing[at]
+                }
             }
-
-            fun edgesByEnds(topology: Topology): Map<Pair<Int, Int>, Int> =
-                (0 until topology.edgeCount).associateBy { topology.edges[2 * it] to topology.edges[2 * it + 1] }
         }
     }
 

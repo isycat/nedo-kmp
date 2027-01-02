@@ -571,10 +571,18 @@ internal class GpuSearch(
             end: Int = vertices.size / corners,
         ): DoubleArray {
             val all = DoubleArray(end - first) { p ->
-                (0 until 3).maxOf { axis ->
-                    val along = (0 until corners).map { x[3 * vertices[corners * (first + p) + it] + axis] }
-                    along.max() - along.min()
+                var most = 0.0
+                for (axis in 0 until 3) {
+                    var low = Double.POSITIVE_INFINITY
+                    var high = Double.NEGATIVE_INFINITY
+                    for (corner in corners * (first + p) until corners * (first + p + 1)) {
+                        val at = x[3 * vertices[corner] + axis]
+                        low = minOf(low, at)
+                        high = maxOf(high, at)
+                    }
+                    most = maxOf(most, high - low)
                 }
+                most
             }
             all.sort()
             return if (all.isEmpty()) doubleArrayOf(0.0) else all
