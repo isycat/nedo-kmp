@@ -29,6 +29,7 @@ import kotlin.time.TimeSource
  * `NEDO_EXAMPLE` names the scene's settings file, as in `nedo/examples/configs/two-layers.yaml`; the scene's
  * folder is found from it as the reference finds it. More settings:
  * - `NEDO_STEPS` stops it early, and `NEDO_WARM` leaves its first steps out of the timing.
+ * - `NEDO_RATE` is how many steps a second has, and `NEDO_STRIDE` how many lie between two saved frames.
  * - `NEDO_ITERATIONS` changes the proposals a step.
  * - `NEDO_DEFAULTS` solves with this library's own settings instead of the reference's, except for the proposals a step.
  *   `NEDO_QUERY` then changes the distance within which possible contacts are listed, mm, and `NEDO_REUSE=1` keeps the lists
@@ -47,6 +48,7 @@ import kotlin.time.TimeSource
  * - `NEDO_HALVES=off` has the network work in 32-bit floats throughout, as the reference does on the processor.
  * - `NEDO_NETWORK` says how the network's work is shared out: see [Arrangement].
  * - `NEDO_GPU=direct` goes to the GPU without wgpu, as it does in every GPU test.
+ * - `NEDO_WEIGHTS` names a file of weights for the network to work with, and not the reference's.
  * - `NEDO_OUT` names a file for the saved frames.
  *
  * What this library adds to the reference's method is off here: no stays, no friction holds, no contact between the
@@ -78,7 +80,7 @@ class ExampleScene {
     }
 
     private fun solver(gpu: Gpu, example: Example): GpuSolver {
-        val weights = PublishedWeights.load()
+        val weights = weightsAsked(PublishedWeights::load)
         val network = Arrangement.asked(weights.width, gpu)
         println("EXAMPLE network ${Arrangement.name(network)}")
         val plan = example.plan
@@ -213,7 +215,7 @@ class ExampleScene {
      * the network is the one [NetworkTrial] picks here.
      */
     private suspend fun loop(gpu: Gpu, example: Example, steps: Int) {
-        val weights = PublishedWeights.load()
+        val weights = weightsAsked(PublishedWeights::load)
         val network = NetworkTrial(gpu, weights, example.model).fastest()
         println("EXAMPLE loop network ${Arrangement.name(network)}")
         val plan = example.plan
@@ -235,7 +237,7 @@ class ExampleScene {
         example.velocity.copyInto(state.velocity)
         example.velocity.copyInto(state.previousVelocity)
         val collider = example.collider()
-        val optimizer = NeuralOptimizer(LearnedOptimizer(PublishedWeights.load()))
+        val optimizer = NeuralOptimizer(LearnedOptimizer(weightsAsked(PublishedWeights::load)))
         val solver = ClothSolver(example.model, example.plan.physics, example.plan.solver, optimizer, collider)
         val stride = example.plan.saveStride
         for (step in 1..steps) {
@@ -491,7 +493,7 @@ private class ExamplePlan(private val values: Map<String, String>, val folder: S
     val physics = Physics().let { usual ->
         val friction = number("material.friction", usual.bodyFriction)
         usual.copy(
-            dt = number("physics.dt", usual.dt),
+            dt = setting("NEDO_RATE")?.toDouble()?.let { 1 / it } ?: number("physics.dt", usual.dt),
             gravity = number("physics.gravity", usual.gravity),
             dampingRate = number("physics.damping_rate", usual.dampingRate),
             bodyContactRadius = number("physics.body_contact_radius", usual.bodyContactRadius),
@@ -530,7 +532,7 @@ private class ExamplePlan(private val values: Map<String, String>, val folder: S
             }
         }
     }
-    val saveStride = number("save_stride", 1.0).toInt()
+    val saveStride = setting("NEDO_STRIDE")?.toInt() ?: number("save_stride", 1.0).toInt()
 
     companion object {
         const val DENSITY = 0.2

@@ -21,7 +21,9 @@ import kotlin.test.assertTrue
 
 /** Cloth and a body that meet at several times what one search allows for in a step stay out of each other. */
 class GpuFastClothTest {
-    private val physics = Physics()
+    /** `NEDO_RATE` has other time steps tried than the usual 300 a second, for as long. */
+    private val rate = asked("NEDO_RATE")?.toInt() ?: 300
+    private val physics = Physics(dt = 1.0 / rate)
     private val settings = SolverSettings(iterations = 5, queryRadius = 0.008, filterRings = 1, bodyAsPlanes = true)
 
     @Test
@@ -155,13 +157,14 @@ class GpuFastClothTest {
             }
         }
 
-        val solver = GpuSolver(gpu, model, physics, settings, PublishedWeights.load(), scene.start, collider)
+        val weights = weightsAsked(PublishedWeights::load)
+        val solver = GpuSolver(gpu, model, physics, settings, weights, scene.start, collider, Arrangement.asked(weights.width, gpu))
         solver.setVelocity(scene.velocity)
         var x = scene.start
         var deepest = 0.0
         var stretched = 1.0
         var grown = 0
-        for (step in 1..steps) {
+        for (step in 1..steps * rate / 300) {
             collider.moveTo(ball(step - 1), ball(step))
             solver.moveCollider()
             grown += solver.take(gpu).second

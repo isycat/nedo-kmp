@@ -145,6 +145,9 @@ internal class GpuBody(
         }
     }
 
+    /** How long the steps are that are recorded from now on, s. */
+    var dt = 0.0
+
     /** How far the body goes at most in the step recorded next, m. */
     var stride = 0.0
         private set
@@ -177,7 +180,7 @@ internal class GpuBody(
         val within = when {
             // The cloth may stay where it is while the body goes its whole way.
             look.once -> look.reach + stride
-            stride > RUSH -> max(look.reach, OVER * stride)
+            stride > RUSH * dt -> max(look.reach, OVER * stride)
             else -> look.reach
         }
         poses = poses % MOST_POSES + 1

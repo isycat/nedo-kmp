@@ -57,7 +57,7 @@ fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
     if (v < scene.cloth) {
         let went = way(started(v), x);
         let speed = went / scene.dt;
-        if (dot(went, went) > FAST * FAST) {
+        if (dot(speed, speed) > FAST * FAST) {
             // Whether this step is counted yet or not does not matter to who reads it, nor which of the fast ones writes last.
             control[15] = control[6] + 1u;
         }

@@ -8,5 +8,5 @@
 @compute @workgroup_size(1)
 fn weigh_hit() {
     let last = control[CONTROL_HIT];
-    hit[0] = select(0u, 1u, last != 0u && control[6] + 1u - last < HIT_FOR);
+    hit[0] = select(0u, 1u, last != 0u && f32(control[6] + 1u - last) * scene.dt < HIT_FOR * 0.999999);
 }

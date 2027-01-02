@@ -42,7 +42,7 @@ fn shallow(@builtin(global_invocation_id) id: vec3<u32>) {
         // Without a plane both are zero.
         let above = plane.w + dot(going + out, plane.xyz);
         let goes_in = dot(planes[2u * (v * PARTS + part) + 1u].xyz - going, plane.xyz);
-        struck = struck || (above < -HIT && goes_in > STRIKE);
+        struck = struck || (above < -HIT * scene.dt && goes_in > STRIKE * scene.dt);
         if (above < -scene.reach) {
             out -= (above + scene.reach) * plane.xyz;
         }

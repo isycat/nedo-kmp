@@ -73,13 +73,16 @@ public class GpuSolver internal constructor(
 
     /** How many steps have been recorded, and before which of them something was last known to be fast here. */
     private var recorded = 0
-    private var fastIn = -FAST_FOR - 1
+    private var fastIn = NEVER
 
     /** Before which step cloth was last hit fast, or may have been, as far as is known here. */
-    private var hitIn = -HIT_FOR - 1
+    private var hitIn = NEVER
 
     /** Before which step a body that the solve carries last changed its way by over [HIT]: the GPU need not find out by itself. */
-    private var struckIn = -HIT_FOR - 1
+    private var struckIn = NEVER
+
+    /** Whether the step being recorded begins less than some seconds after the one before which a number of steps had been recorded. */
+    private val within = { step: Int, seconds: Double -> (recorded - step) * dt < seconds * (1 - NEARLY) }
 
     /** How far the scene lets a vertex of the body go in a move: see [MOVES_OF_HIT]. */
     private var bodyMove = Double.MAX_VALUE
@@ -214,7 +217,7 @@ public class GpuSolver internal constructor(
             candidate, before, it.pose, control, lastPose,
         )
     }
-    private val weighHit = make.pass("${HIT_NOTED}const HIT_FOR: u32 = ${HIT_FOR}u;\n" + Shaders.HIT, "weigh_hit", 1, "wr", hit, control)
+    private val weighHit = make.pass("${HIT_NOTED}const HIT_FOR: f32 = $HIT_FOR;\n" + Shaders.HIT, "weigh_hit", 1, "wr", hit, control)
     private val aim = make.pass(
         Shaders.AIM, "aim", solved, "rrrrrw",
         candidate, optimizer.update, inertial, optimizer.pinnedBuffer, body?.pose ?: noBody, wanted,
@@ -288,6 +291,7 @@ public class GpuSolver internal constructor(
         scene[SceneValue.EDGE_POINT] = physics.edgeEpsilon
         scene.write()
         dt = physics.dt
+        body?.dt = dt
         holds = physics.frictionHolds
     }
 
@@ -319,10 +323,10 @@ public class GpuSolver internal constructor(
         require(velocity.size == 3 * count) { "${velocity.size} numbers were given for $count vertices" }
         val speeds = FloatArray(3 * count) { velocity[it].toFloat() }
         gpu.write(this.velocity, speeds)
-        val stride = furthest(velocity) * dt
-        if (stride > FAST) becameFast()
+        val speed = furthest(velocity)
+        if (speed > FAST) becameFast()
         // It may hit the body in any step now.
-        if (stride > HIT) hitIn = recorded
+        if (speed > HIT) hitIn = recorded
         gpu.write(previousVelocity, speeds)
     }
 
@@ -439,7 +443,7 @@ public class GpuSolver internal constructor(
      */
     private fun settleHit(encoder: GpuEncoder, proposing: (Int) -> Unit) {
         if (settings.hitIterations <= proposals) return
-        if (gpu.leavesOut && recorded - struckIn >= HIT_FOR) weighHit.run(encoder)
+        if (gpu.leavesOut && !within(struckIn, HIT_FOR)) weighHit.run(encoder)
         search.forget(encoder)
         // The last usual proposal is not followed by a search where the next step begins with one.
         if (!settings.reuseContacts) {
@@ -470,19 +474,19 @@ public class GpuSolver internal constructor(
      * one is as safe, but holds the cloth back.
      */
     private fun mayBeFast(): Boolean {
-        if (body != null && body.stride > FAST) becameFast()
+        if (body != null && body.stride > FAST * dt) becameFast()
         return when {
             sewing -> true
             // What was read back last depends on when it arrived, and a run that is to repeat exactly can't heed it.
-            settings.exactRepeats -> gpu.leavesOut || recorded - fastIn <= FAST_FOR
+            settings.exactRepeats -> gpu.leavesOut || within(fastIn, FAST_FOR)
             else -> clothMayBeFast
         }
     }
 
     /** Whether cloth may be hit fast in the step being recorded or was not long ago, as far as is known here. */
     private fun mayBeHit(): Boolean {
-        val jolted = body != null && body.jolt() > HIT
-        val rushed = body != null && heldBack != null && body.stride > RUSH
+        val jolted = body != null && body.jolt() > HIT * dt
+        val rushed = body != null && heldBack != null && body.stride > RUSH * dt
         if (jolted || rushed) {
             hitIn = recorded
             if (heldBack != null) {
@@ -490,13 +494,13 @@ public class GpuSolver internal constructor(
                 gpu.write(hit, intArrayOf(1))
             }
         }
-        return recorded - hitIn < HIT_FOR || (gpu.leavesOut && settings.exactRepeats)
+        return within(hitIn, HIT_FOR) || (gpu.leavesOut && settings.exactRepeats)
     }
 
     /** Lets the vertices of a body that the solve carries go no further in a move than [MOVES_OF_HIT] says, where it hits cloth fast. */
     private fun goTogether() {
         val stride = body?.stride ?: 0.0
-        val slowly = recorded - struckIn < HIT_FOR && stride > FAST && settings.hitIterations >= 2 * MOVES_OF_HIT
+        val slowly = within(struckIn, HIT_FOR) && stride > FAST * dt && settings.hitIterations >= 2 * MOVES_OF_HIT
         val move = if (slowly) stride / MOVES_OF_HIT else Double.MAX_VALUE
         if (move == bodyMove) return
         bodyMove = move
@@ -585,24 +589,23 @@ public class GpuSolver internal constructor(
         }
 
         /**
-         * A step in which some cloth is first guessed deeper than this in the body, m, is one in which it is hit fast: see also [STRIKE]. A ball that
-         * darts off at 3 m/s gets 9.6 mm deep in a step of 1/300 s. In a dance, where cloth goes along with the body, the body
-         * never goes more than 5.7 mm another way than in the step before, though 13 mm in a step.
+         * A step in which some cloth is first guessed deeper in the body than it gets at this speed, m/s, is one in which it is hit fast: see also [STRIKE]. A ball that
+         * darts off at 3 m/s hits it so. In a dance, where cloth goes along with the body, the body
+         * never changes its way by more than 1.7 m/s from one step to the next, though it goes at up to 3.9 m/s.
          */
-        const val HIT = 0.008
+        const val HIT = 2.4
 
         /**
-         * Cloth is only hit where it goes at least this much further into the body in the step, m. In a dance, where the body presses
-         * it between two of its parts, it is guessed up to 9 mm deep, but goes no more than 4.9 mm further in within a step.
+         * Cloth is only hit where it goes at least this fast into the body, m/s. In a dance, where the body presses
+         * it between two of its parts, it is guessed up to 9 mm deep in steps of 1/300 s, but goes in no faster than 1.5 m/s.
          */
-        const val STRIKE = 0.007
+        const val STRIKE = 2.1
 
         /**
-         * Where the solve carries the body, cloth is hit fast in a step that leaves the body over [HIT] behind, this much of it more than
-         * the step before did, m. In a dance the body falls up to 25 mm behind, where two of its parts press cloth, but
-         * no more than 2.1 mm in a step.
+         * Where the solve carries the body, cloth is hit fast in a step that leaves the body over [HIT] behind, and that grows faster than this, m/s. In a dance the body falls up to 25 mm behind, where two of its parts press cloth, but
+         * no faster than 0.6 m/s.
          */
-        const val FALL = 0.004
+        const val FALL = 1.2
 
         /**
          * In how many moves, at the least, a body that the solve carries goes the way of a step in which it hits cloth fast. At 8 m/s it
@@ -613,19 +616,25 @@ public class GpuSolver internal constructor(
          */
         const val MOVES_OF_HIT = 30
 
-        /** How many steps are taken with more proposals from a hit on. */
-        const val HIT_FOR = 60
+        /** For how long steps are taken with more proposals from a hit on, s. */
+        const val HIT_FOR = 0.2
 
         /** Where shallow.wgsl notes a hit for hit.wgsl and [GpuSearch.report]. */
         const val HIT_NOTED = "const CONTROL_HIT: u32 = ${GpuSearch.CONTROL_HIT}u;\n"
 
         /**
-         * A body or cloth that goes further than this in a step is fast, m. The search and the first guess then get more room to follow.
+         * A body or cloth that goes faster than this is fast, m/s. The search and the first guess then get more room to follow.
          */
-        const val FAST = 0.012
+        const val FAST = 3.6
 
-        /** For how many steps cloth is taken to be fast after something was, where it can't be asked. */
-        const val FAST_FOR = 30
+        /** For how long cloth is taken to be fast after something was, where it can't be asked, s. */
+        const val FAST_FOR = 0.1
+
+        /** Before any step there is, and so long ago that nothing of it lasts. */
+        const val NEVER = -1_000_000
+
+        /** So small a share of a step that only rounding makes up as much. */
+        const val NEARLY = 1e-6
 
         /** Where a search can wait, every which proposal may be followed by one. */
         const val PATIENCE = 4
@@ -658,17 +667,18 @@ private fun <A : Any, B : Any> together(first: ((A) -> Unit) -> Unit, second: ((
 
 /**
  * How far cloth may hold a vertex of a body back that the solve carries, m. Where the recorded figure passes through itself,
- * there is no room for the cloth between, and it holds both sides back as far as they are to go into each other. That is
- * no more than this in anything but the worst poses. A vertex further behind goes through the cloth, as all do in the
- * reference: held back without end, it would pull its triangles so long that every search finds millions of pairs.
+ * there is no room for the cloth between, and it holds both sides back as far as they are to go into each other, or one side
+ * the whole way: an armpit goes about 5 cm into itself. A vertex further behind goes through the cloth, as all do in the
+ * reference: held back without end, it would pull its triangles so long that every search finds millions of pairs. It is
+ * to be rare, since the cloth does not find its way out again: with 4 cm some networks left it in the fold in every other run.
  */
-internal const val LET_GO = 0.04
+internal const val LET_GO = 0.1
 
 /**
- * A body that the solve carries may hit cloth in any step in which it goes further than this, m, however evenly: only by its being
- * held back would that be known, and then it has gone past the cloth's first vertex. In a dance nothing goes over 13 mm in a step.
+ * A body that the solve carries may hit cloth in any step in which it goes faster than this, m/s, however evenly: only by its being
+ * held back would that be known, and then it has gone past the cloth's first vertex. In a dance nothing goes over 3.9 m/s.
  */
-internal const val RUSH = 0.016
+internal const val RUSH = 4.8
 
 /** The collider is looked for within this many contact radii, and never less than this distance, m. */
 private const val PLANE_REACH_RADII = 4.0

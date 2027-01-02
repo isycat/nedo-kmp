@@ -40,7 +40,7 @@ fn held_back(@builtin(global_invocation_id) id: vec3<u32>) {
         vec3<i32>(candidate[i + 3u], candidate[i + 4u], candidate[i + 5u]),
     );
     let behind = length(way(at, point(to_cell, to_rest)));
-    if (behind > HIT) {
+    if (behind > HIT * scene.dt) {
         let began = point(
             vec3<i32>(origin[i], origin[i + 1u], origin[i + 2u]),
             vec3<i32>(origin[i + 3u], origin[i + 4u], origin[i + 5u]),
@@ -50,7 +50,7 @@ fn held_back(@builtin(global_invocation_id) id: vec3<u32>) {
             vec3<i32>(last_pose[j + 3u], last_pose[j + 4u], last_pose[j + 5u]),
         );
         let earlier = length(way(began, due));
-        if (behind - earlier > FALL) {
+        if (behind - earlier > FALL * scene.dt) {
             atomicStore(&control[CONTROL_HIT], atomicLoad(&control[6]) + 1u);
         }
         if (behind > LET_GO && earlier <= LET_GO) {

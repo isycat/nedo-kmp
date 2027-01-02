@@ -204,7 +204,7 @@ class GpuCarryTest {
         const val PINCHED = 0.0525
         const val HELD_BACK = 0.0001
         const val RISING = 12
-        const val THROUGH = 30
+        const val THROUGH = 48
 
         /** The share of the search distance within which rounding may leave a pair out. */
         const val EDGE = 1e-4
