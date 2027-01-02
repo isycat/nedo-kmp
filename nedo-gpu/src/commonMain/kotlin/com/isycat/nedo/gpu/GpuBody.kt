@@ -56,9 +56,9 @@ internal class GpuBody(
 
     /**
      * The distance within which the body is looked for and the width of the grid's cells, m, the number of the pose, and how
-     * far it is from the last one at most, m.
+     * far it is from the last one at most, m. Then which vertices of the cloth are led, a bit each: see [lead].
      */
-    private val frame = gpu.buffer("body grid frame", 16L)
+    private val frame = gpu.buffer("body grid frame", 16L + 4L * groups(clothVertices, LED_BITS))
 
     /** Counts the poses, so that what was found for one is not taken for another. */
     private var poses = 0
@@ -73,6 +73,10 @@ internal class GpuBody(
     private val sort: List<Pass>
     private val find: Pass
     private val findAtRest: Pass
+
+    /** As [find], but for the vertices that are led, or null while none is. */
+    private var findSolved: Pass? = null
+    private val withLed: Lazy<Pass>
     private val hold: Pass
 
     /** Whether the body has moved since its triangles were last sorted. */
@@ -109,14 +113,16 @@ internal class GpuBody(
         )
         // By powers of four, so that there are few programs to make ahead of time. Only the look along the way needs the room.
         val partRoom = generateSequence(1) { 4 * it }.first { it >= collider.parts }
-        fun finding(going: Boolean) = "const GOING: bool = $going;\nconst PART_ROOM: u32 = ${if (going) partRoom else 1}u;\n" +
+        fun finding(going: Boolean, passesLed: Boolean) =
+            "const GOING: bool = $going;\nconst PASSES_LED: bool = $passesLed;\nconst PART_ROOM: u32 = ${if (going) partRoom else 1}u;\n" +
             names + Shaders.BODY_GRID + Shaders.CLOSEST + Shaders.BODY_PLANES
-        fun find(at: GpuBuffer, from: GpuBuffer) = make.pass(
-            finding(going = at === heading), "body_planes", clothVertices, "rrrrrrrw",
+        fun find(at: GpuBuffer, from: GpuBuffer, passesLed: Boolean = false) = make.pass(
+            finding(going = at === heading, passesLed), "body_planes", clothVertices, "rrrrrrrw",
             at, from, pose, mesh, frame, starts, items, planes,
         )
         find = find(if (look.once) heading else positions, origin)
         findAtRest = find(positions, before)
+        withLed = lazy { find(positions, origin, passesLed = true) }
         hold = make.pass(
             names + Shaders.FRICTION + Shaders.BODY, "body_hold", clothVertices, "rrrwr",
             positions, origin, planes, held, control,
@@ -204,15 +210,26 @@ internal class GpuBody(
 
     /**
      * Records the planes being found that the gradient needs, unless they are found once a step, or [atRest] as rest is
-     * judged by them: with friction measured over the whole of the last step.
+     * judged by them: with friction measured over the whole of the last step. With [solvedOnly] those of vertices that are led
+     * stay as they are.
      */
-    fun look(encoder: GpuEncoder, atRest: Boolean = false) {
+    fun look(encoder: GpuEncoder, atRest: Boolean = false, solvedOnly: Boolean = false) {
         sortIfMoved(encoder)
         if (atRest) {
             findAtRest.run(encoder)
         } else if (!look.once) {
-            find.run(encoder)
+            (findSolved?.takeIf { solvedOnly } ?: find).run(encoder)
         }
+    }
+
+    /** Sets which vertices of the cloth are [led], or that none is. */
+    fun lead(led: BooleanArray?) {
+        if (look.once) return
+        findSolved = if (led == null) null else withLed.value
+        val bits = FloatArray(groups(clothVertices, LED_BITS)) { at ->
+            (0 until LED_BITS).sumOf { if (led?.getOrNull(LED_BITS * at + it) == true) 1 shl it else 0 }.toFloat()
+        }
+        gpu.write(frame, bits, offset = 16L)
     }
 
     /** Records what every contact has given being carried over to the next step. */
@@ -292,6 +309,9 @@ internal class GpuBody(
     private companion object {
         /** Numbers for the plane of a vertex and a part, and for the ball around a triangle. */
         const val PLANE = 8
+
+        /** Vertices to a number that says which are led. */
+        const val LED_BITS = 16
 
         /**
          * How far a body that the solve carries is looked for where it goes over [RUSH], as a share of how far it goes in the step. Cloth

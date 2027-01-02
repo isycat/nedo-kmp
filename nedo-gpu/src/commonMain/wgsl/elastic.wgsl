@@ -3,6 +3,8 @@
 // `elasticity_gradient` of `nedo/energy/kernels.py` of the NeDO reference (Apache 2.0, see third-party/nedo): a
 // Neo-Hookean membrane and the hinge angle energy.
 //
+// Whether all corners are held where they are told to go, so that no pull on them is asked for, is up to `are_led`: see led.wgsl.
+//
 // Where the pulls go is up to `give`: see give_now.wgsl and give_later.wgsl.
 @group(0) @binding(1) var<storage, read> spots: array<vec4<i32>>;
 // Three vertices per triangle, then four per hinge: the two that face each other across the edge, then the edge's two.
@@ -20,6 +22,9 @@ const DEGENERATE: f32 = 1e-6;
 fn stretch(f: u32) {
     let first = 3u * f;
     let ids = vec3<u32>(corners_of[first], corners_of[first + 1u], corners_of[first + 2u]);
+    if (are_led(vec4<u32>(ids, ids.z))) {
+        return;
+    }
     let xi = spots[ids.x];
     let a = between(xi, spots[ids.y]);
     let b = between(xi, spots[ids.z]);
@@ -52,6 +57,9 @@ fn bend(h: u32) {
     let first = 3u * scene.faces + 4u * h;
     let at = 7u * scene.faces + 2u * h;
     let ids = vec4<u32>(corners_of[first], corners_of[first + 1u], corners_of[first + 2u], corners_of[first + 3u]);
+    if (are_led(ids)) {
+        return;
+    }
     let x0 = spots[ids.x];
     let x1 = spots[ids.y];
     let x2 = spots[ids.z];

@@ -12,6 +12,9 @@
 // See carry.wgsl.
 @group(0) @binding(6) var<storage, read> carried: array<i32>;
 
+// See cells.wgsl.
+@group(0) @binding(7) var<storage, read> control: array<u32>;
+
 // The share of its room that a vertex may be behind the point it is looked for at.
 const LEAD: f32 = 0.95;
 
@@ -75,12 +78,7 @@ fn put_reference(v: u32, p: Point, level: i32) {
     reference[i + 5u] = bits.z;
 }
 
-@compute @workgroup_size(64)
-fn foresee(@builtin(global_invocation_id) id: vec3<u32>) {
-    let v = id.x;
-    if (v >= scene.points) {
-        return;
-    }
+fn look_ahead(v: u32) {
     var at = point(v);
     let ahead = way(at, guessed(v));
     let far = length(ahead);
@@ -95,12 +93,33 @@ fn foresee(@builtin(global_invocation_id) id: vec3<u32>) {
     put_reference(v, at, own);
 }
 
+// Whether the search is for this vertex: for all, or for only the few that have used up most of their room, and those that an earlier
+// such search was for. See few.wgsl.
+fn is_looked_for(v: u32) -> bool {
+    return v < scene.points && (control[CONTROL_IS_FEW] == 0u || (reference[level_at(v)] & (AGAIN | SPENT)) != 0);
+}
+
+fn note_again(v: u32) {
+    if (control[CONTROL_IS_FEW] != 0u) {
+        reference[level_at(v)] |= AGAIN;
+    }
+}
+
+@compute @workgroup_size(64)
+fn foresee(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (is_looked_for(id.x)) {
+        look_ahead(id.x);
+        note_again(id.x);
+    }
+}
+
 // The start of a search between proposals: every vertex is looked for where it is. What stopped it there may be the body, and
 // it must be free to go back as far as on.
 @compute @workgroup_size(64)
 fn stand(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = id.x;
-    if (v < scene.points) {
+    if (is_looked_for(v)) {
         put_reference(v, point(v), level(v));
+        note_again(v);
     }
 }

@@ -19,6 +19,9 @@ import kotlin.math.sqrt
  * asked for a search, and in none otherwise. A search costs O(N + C + P k), for N primitives, C cells, P pairs and k
  * the candidates the grid offers per pair.
  *
+ * Where only a few vertices have used up their room, only their pairs are searched for again, by having all primitives look for
+ * theirs: see few.wgsl.
+ *
  * When a list has no room for what was found, the search has failed: nothing moves and no time passes until
  * [grow] has made room. [report] says which list it was.
  *
@@ -137,11 +140,13 @@ internal class GpuSearch(
     /** The triangles, edges and filter of the whole mesh. See cells.wgsl. */
     val net: GpuBuffer
 
-    /** The number of workgroups, one or none, of the single invocation that notes what a search found. */
-    private val gate = gpu.buffer("gate", 12L)
-    private val none = gpu.buffer("none", 4L)
+    /** What decide.wgsl says of the search at hand: see there. */
+    private val gate = gpu.buffer("gate", 4L * NO_SEARCH.size)
+    private val none = gpu.buffer("none", 4L * NO_SEARCH.size)
     private val once = Allowed(gate) { 1 }
-    private val boxes = gpu.buffer("boxes", 20L * primitives)
+
+    /** The boxes of all triangles and edges, a triangle of every vertex, and room for all three: see grid.wgsl and few.wgsl. */
+    private val boxes = gpu.buffer("boxes", 4L * ((BOX + 1) * primitives + 2 * mesh.vertexCount))
     private val ends = gpu.buffer("sorted boxes along x", 4L * primitives)
     private val sides = gpu.buffer("sorted boxes along y and z", 8L * primitives)
     private val names = gpu.buffer("names of sorted primitives", 16L * primitives)
@@ -160,6 +165,16 @@ internal class GpuSearch(
 
     /** The vertices or edges that look for others in one workgroup: each has a team of invocations, or 32. See seekers.wgsl. */
     private val seekers = GROUP / if (gpu.team > 0) gpu.team else LOOKING
+
+    /** One of the triangles around each vertex, or a number below zero where it has none. */
+    private val faceOf = IntArray(mesh.vertexCount) { -1 }.also { of -> for (i in mesh.faces.indices) of[mesh.faces[i]] = i / 3 }
+
+    /**
+     * How many vertices a search for only a few may be for. In a small mesh one for all costs little. A vertex without a triangle would not
+     * be found by the few's triangles.
+     */
+    private val mostFew = if (faceOf.any { it < 0 }) 0 else minOf(MOST_FEW, mesh.vertexCount / FEWEST_SHARE)
+
     private val demand: Pass
     private val decide: Pass
     private val decidePatiently: Pass
@@ -184,7 +199,9 @@ internal class GpuSearch(
         net = gpu.buffer("net", 4L * at)
         gpu.write(net, lists.fold(header) { all, list -> all + list })
         gpu.write(control, IntArray(CONTROL))
-        gpu.write(none, intArrayOf(0))
+        gpu.write(boxes, faceOf, offset = 4L * BOX * (mesh.faceCount + mesh.edgeCount))
+        gpu.write(none, NO_SEARCH)
+        gpu.write(gate, NO_SEARCH)
         scene[SceneValue.ALL_FACES] = mesh.faceCount
         scene[SceneValue.EDGES] = mesh.clothEdgeCount
         scene[SceneValue.ALL_EDGES] = mesh.edgeCount
@@ -193,6 +210,7 @@ internal class GpuSearch(
         scene[SceneValue.CANDIDATE_ROOM] = candidateRoom
         scene[SceneValue.PAIR_ROOM] = pairRoom
         scene[SceneValue.STRIDERS] = striders
+        scene[SceneValue.MOST_FEW] = mostFew
         val fineness = fineness(maxOf(faceExtents.last(), edgeExtents.last()) + 2 * query)
         scene[SceneValue.SPOTS] = fineness
         scene[SceneValue.SPOT] = 1 / fineness
@@ -217,9 +235,11 @@ internal class GpuSearch(
         decide = make.pass(deciding, "decide", 1, "www", control, counts, gate)
         decidePatiently = make.pass(deciding, "decide_patiently", 1, "www", control, counts, gate)
         decideForFast = make.pass(deciding, "decide_for_fast", 1, "www", control, counts, gate)
+        val looking = Shaders.ROOM + Shaders.CELLS + Shaders.CARRIED + Shaders.FORESEE
+
         fun looking(entry: String) = make.counted(
-            allowed, OVER_POINTS, Shaders.ROOM + Shaders.CELLS + Shaders.CARRIED + Shaders.FORESEE, entry, "rrwrrr",
-            positions, heading, reference, pace[0], pace[1], pace[2],
+            allowed, OVER_POINTS, looking, entry, "rrwrrrr",
+            positions, heading, reference, pace[0], pace[1], pace[2], control,
         )
         foresee = looking("foresee")
         stand = looking("stand")
@@ -242,15 +262,15 @@ internal class GpuSearch(
             make.counted(allowed, kind, Shaders.ROOM + Shaders.CELLS + code, entry, uses, *buffers)
         val scan = Shaders.GRID_SCAN + Shaders.SCAN
         val teamwork = gpu.teamwork()
-        val seek = teamwork + (if (gpu.team > 0) Shaders.SEEK_BY_TEAM else Shaders.SEEK) + Shaders.SEEKERS
-        val measuring = teamwork + Shaders.SPOTS + Shaders.BANDS + Shaders.CLOSEST + Shaders.PAIRS
+        val seek = teamwork + (if (gpu.team > 0) Shaders.SEEK_BY_TEAM else Shaders.SEEK) + Shaders.BOXES + Shaders.FEW + Shaders.SEEKERS
+        val measuring = teamwork + Shaders.SPOTS + Shaders.BANDS + Shaders.CLOSEST + Shaders.MEASURE + Shaders.PAIRS
         val noting = Shaders.ROOM + Shaders.CELLS + Shaders.BANDS + Shaders.DRIFT + Shaders.ALLOW + Shaders.FOUND
         return listOf(
-            pass(Shaders.SPOTS + Shaders.GRID, "grid_count", OVER_PRIMITIVES, "rrwwww", reference, net, boxes, tally, control, spots),
+            pass(Shaders.SPOTS + Shaders.BOXES + Shaders.FEW + Shaders.GRID, "grid_count", OVER_PRIMITIVES, "rrwwww", reference, net, boxes, tally, control, spots),
             pass(scan, "scan_blocks", OVER_CELLS, "rww", tally, cellStarts, sums),
             pass(scan, "scan_starts", OVER_CELLS, "rwwr", tally, cellStarts, sums, control),
             pass(Shaders.GRID_FILL, "grid_fill", OVER_PRIMITIVES, "rrwrwww", net, boxes, tally, cellStarts, ends, names, sides),
-            pass(seek, "seek", OVER_SEEKERS, "rrrrrww", reference, cellStarts, ends, sides, names, nearBoxes, control),
+            pass(seek, "seek", OVER_SEEKERS, "rrrrrwwr", reference, cellStarts, ends, sides, names, nearBoxes, control, boxes),
             pass(measuring, "measure", OVER_STRIDES, "rrrrww", spots, net, names, nearBoxes, foundPairs, control),
             make.counted(once, 0, noting, "found", "ww", control, counts),
             pass(Shaders.BANDS + Shaders.SORT, "sort", OVER_PAIRS, "rwww", foundPairs, vertexPairs, edgePairs, control),
@@ -283,7 +303,7 @@ internal class GpuSearch(
     }
 
     /** Records the last [searchIfAsked] being over: a search recorded next is not made unless what decides about it runs. */
-    fun forget(encoder: GpuEncoder): Unit = encoder.copy(none, gate, Int.SIZE_BYTES.toLong())
+    fun forget(encoder: GpuEncoder): Unit = encoder.copy(none, gate, none.bytes)
 
     /** Records [work] that does nothing unless the last [searchIfAsked] made a search. */
     fun ifSearched(encoder: GpuEncoder, work: () -> Unit): Unit = encoder.onlyIf(gate, work = work)
@@ -454,7 +474,7 @@ internal class GpuSearch(
 
     companion object {
         /** Numbers in the control buffer, how many of them [report] reads, and where some are. See cells.wgsl. */
-        const val CONTROL = 114
+        const val CONTROL = 120
         const val CONTROL_READ = 114
         const val CONTROL_FULL = 1
         const val CONTROL_VERTEX_PAIRS = 2
@@ -478,6 +498,19 @@ internal class GpuSearch(
         const val OVER_SEEKERS = 3
         const val OVER_PAIRS = 4
         const val OVER_STRIDES = 5
+
+        /** The numbers of decide.wgsl's gate when there is no search. */
+        private val NO_SEARCH = intArrayOf(0, 1, 1)
+
+        /** How many of the searches were for only a few, in the control buffer. */
+        const val CONTROL_FEW_SEARCHES = 115
+
+        /** Numbers for the box of a triangle or an edge. See grid.wgsl. */
+        private const val BOX = 5
+
+        /** The most vertices that a search for only a few is for, in a large mesh, and how many times as many a small one has at least. */
+        private const val MOST_FEW = 1024
+        private const val FEWEST_SHARE = 32
 
         /** The most workgroups that take turns at the pairs: about what a large GPU works on at once. */
         private const val STRIDERS = 1024

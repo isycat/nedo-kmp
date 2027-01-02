@@ -17,6 +17,8 @@
 // The pairs of edges lie behind the room for the others.
 @group(0) @binding(6) var<storage, read_write> candidates: array<vec2<u32>>;
 @group(0) @binding(7) var<storage, read_write> control: array<atomic<u32>>;
+// See grid.wgsl.
+@group(0) @binding(8) var<storage, read> boxes: array<u32>;
 
 fn point(v: u32) -> Point {
     let first = positions[3u * v];
@@ -27,8 +29,11 @@ fn point(v: u32) -> Point {
 
 fn level(v: u32) -> u32 {
     let at = level_at(v);
-    return u32(positions[at / 2u][at % 2u]);
+    return level_in(positions[at / 2u][at % 2u]);
 }
+
+// What a seeker of a search for only a few is, or NOT_FEW in one for all.
+const NOT_FEW: u32 = 3u;
 
 // Who looks: its name in the pairs it finds, the count its pairs are numbered by, its vertices, twice the same for a
 // vertex, whether it belongs to the cloth, its box in units, and the first place in the order of cells it looks at. Then
@@ -44,13 +49,14 @@ struct Seeker {
     reach: i32,
     top: vec3<u32>,
     around: vec3<u32>,
+    kind: u32,
 }
 
 fn seeker_of(name: u32, counted: u32, ends: vec2<u32>, is_cloth: bool, low: vec3<i32>, high: vec3<i32>, after: u32) -> Seeker {
     let reach = i32(ceil(scene.query * UNITS)) + 1;
     return Seeker(
         name, counted, ends, is_cloth, low, high, after,
-        reach, vec3<u32>(high + reach), min(vec3<u32>(high - low + 2 * reach), vec3<u32>(0xffffu)),
+        reach, vec3<u32>(high + reach), min(vec3<u32>(high - low + 2 * reach), vec3<u32>(0xffffu)), NOT_FEW,
     );
 }
 
@@ -124,18 +130,11 @@ fn run_of(seeker: Seeker, rows: Rows, run: u32) -> vec2<u32> {
 
 fn write(seeker: Seeker, place: u32, name: u32, other: u32) {
     if (place < scene.candidate_room) {
-        candidates[place + select(0u, scene.candidate_room, seeker.counted == CONTROL_EDGE_CANDIDATES)] = vec2<u32>(name, other);
+        // A triangle has found a vertex, and of two edges the one that comes first is named first.
+        let is_turned = seeker.kind == 1u || (seeker.kind == 2u && other < name);
+        candidates[place + select(0u, scene.candidate_room, seeker.counted == CONTROL_EDGE_CANDIDATES)] =
+            select(vec2<u32>(name, other), vec2<u32>(other, name), is_turned);
     }
-}
-
-// How far apart two boxes lie along one axis, in units, but for what lies beyond the reach: that is any number above it. [top]
-// and [around] are the seeker's, and [box] is the other's: see grid.wgsl.
-fn gap(reach: i32, top: u32, around: u32, box: u32) -> i32 {
-    let below = (top - box) & 0xffffu;
-    let whole = around + (box >> 16u);
-    // Negative when the grown box and the other do not meet. Two so long that they go all the way around always do.
-    let within = min(i32(below), i32(whole) - i32(below)) | i32((whole >> 16u) << 15u);
-    return max(reach - within, 0);
 }
 
 // Whether what is at one place in the order of cells is near the seeker, and none of its own.
@@ -171,7 +170,7 @@ fn face_grid() -> Grid {
 // The same for the edge at a place in the order of cells. Edges look in that order, and only at those after them, so that
 // each pair is found once. The body's come after all of the cloth's, so only the cloth's have to look.
 fn edge_seeker(at: u32) -> Seeker {
-    let edge = names[min(at, scene.all_faces + scene.edges - 1u)];
+    let edge = names[min(at, scene.all_faces + scene.all_edges - 1u)];
     let a = point(edge.x);
     let b = point(edge.y);
     let extra = vec3<i32>(extra_units(max(level(edge.x), level(edge.y))));
@@ -187,11 +186,121 @@ fn edge_grid() -> Grid {
     );
 }
 
+// The place of a primitive in the order of cells.
+fn place_of(p: u32) -> u32 {
+    return starts[boxes[5u * p + 3u]] + boxes[5u * p + 4u];
+}
+
+// The seeker for a triangle of the few, which looks for triangles, to find their vertices.
+fn face_seeker(at: u32) -> Seeker {
+    let face = names[at];
+    let a = point(face.x);
+    let b = point(face.y);
+    let c = point(face.z);
+    let extra = vec3<i32>(extra_units(max(level(face.x), max(level(face.y), level(face.z)))));
+    return seeker_of(
+        at, CONTROL_VERTEX_CANDIDATES, vec2<u32>(NOTHING), face.w < scene.faces,
+        min(units_below(a), min(units_below(b), units_below(c))) - extra,
+        max(units_above(a), max(units_above(b), units_above(c))) + extra, 0u,
+    );
+}
+
+const NOTHING: u32 = 0xffffffffu;
+
+fn is_few(v: u32) -> bool {
+    let at = level_at(v);
+    return (positions[at / 2u][at % 2u] & AGAIN) != 0;
+}
+
+// What a seeker of a search for only a few takes from a place that is near it, or NOTHING three times: nothing that whoever lies there finds too.
+// For a triangle it is the vertices there that the search is not for, each by one of its triangles alone.
+fn taken(seeker: Seeker, at: u32) -> vec3<u32> {
+    let other = names[at];
+    if (seeker.kind == 2u) {
+        let finds_me = is_few(other.x) || is_few(other.y);
+        return vec3<u32>(select(at, NOTHING, at == seeker.name || (finds_me && at < seeker.name)), NOTHING, NOTHING);
+    }
+    if (seeker.kind == 0u) {
+        return vec3<u32>(at, NOTHING, NOTHING);
+    }
+    let mine = names[seeker.name].xyz;
+    var all = other.xyz;
+    for (var corner = 0u; corner < 3u; corner++) {
+        let v = all[corner];
+        if (boxes[few_at(0u) - scene.points + v] != other.w || is_few(v) || any(mine == vec3<u32>(v))) {
+            all[corner] = NOTHING;
+        }
+    }
+    return all;
+}
+
+var<workgroup> looked_for: vec4<u32>;
+// The number of the workgroup, which browsers only then take to be the same for all its lanes, as a barrier needs.
+var<workgroup> looking_as: u32;
+
+// Looks for what is near the few that a search is for: their vertices, then their triangles, and then their edges, of which a workgroup
+// has only one kind.
+fn seek_few(number_of_group: u32, me: Lane) {
+    if (me.index == 0u) {
+        let all = vec3<u32>(
+            atomicLoad(&control[CONTROL_FEW_POINTS]), atomicLoad(&control[CONTROL_FEW_FACES]), atomicLoad(&control[CONTROL_FEW_EDGES]),
+        );
+        looking_as = number_of_group;
+        looked_for = vec4<u32>(all, min(groups_looking(), groups_of_seekers(14u * atomicLoad(&control[CONTROL_FEW])) + 3u));
+    }
+    let all = workgroupUniformLoad(&looked_for);
+    let group = workgroupUniformLoad(&looking_as);
+    if (group >= all.w) {
+        return;
+    }
+    let first_faces = groups_of_seekers(all.x);
+    let first_edges = first_faces + groups_of_seekers(all.y);
+    let end = first_edges + groups_of_seekers(all.z);
+    for (var nth = 0u; nth < MANY; nth++) {
+        let turn = group + nth * all.w;
+        if (turn >= end) {
+            break;
+        }
+        let kind = u32(turn >= first_faces) + u32(turn >= first_edges);
+        let number = (turn - select(0u, select(first_faces, first_edges, kind == 2u), kind > 0u)) * SEEKERS + team_of(me);
+        let is_there = number < all[kind];
+        let name = boxes[few_at(kind) + min(number, all[kind] - 1u)];
+        var seeker: Seeker;
+        var grid = face_grid();
+        if (kind == 0u) {
+            seeker = vertex_seeker(name);
+        } else if (kind == 1u) {
+            seeker = face_seeker(place_of(name));
+        } else {
+            seeker = edge_seeker(place_of(name));
+            seeker.is_cloth = name - scene.all_faces < scene.edges;
+            seeker.after = 0u;
+            grid = edge_grid();
+        }
+        seeker.kind = kind;
+        look_for(seeker, is_there, grid, me);
+        workgroupBarrier();
+    }
+}
+
+fn groups_of_seekers(count: u32) -> u32 {
+    return (count + SEEKERS - 1u) / SEEKERS;
+}
+
+// How many workgroups a search for all has.
+fn groups_looking() -> u32 {
+    return groups_of_seekers(scene.points) + groups_of_seekers(scene.edges);
+}
+
 // The first workgroups look for the vertices, and the others for the edges.
 @compute @workgroup_size(64)
 fn seek(@builtin(global_invocation_id) id: vec3<u32>, me: Lane) {
     let group = numbered(id) / 64u;
-    let vertex_groups = (scene.points + SEEKERS - 1u) / SEEKERS;
+    if (starts[2u * grid_cells() + 3u] != 0u) {
+        seek_few(group, me);
+        return;
+    }
+    let vertex_groups = groups_of_seekers(scene.points);
     var seeker: Seeker;
     var grid: Grid;
     var is_there: bool;

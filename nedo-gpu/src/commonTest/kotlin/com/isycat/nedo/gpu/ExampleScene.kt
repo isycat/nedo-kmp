@@ -38,6 +38,7 @@ import kotlin.time.TimeSource
  *   or the library's own number with `NEDO_DEFAULTS`.
  * - `NEDO_PLANES=off` has the solve carry the body, as this library does unless told otherwise.
  * - `NEDO_DRAWN` prints where cloth passes through itself or the body, every so many steps.
+ * - `NEDO_LISTS` checks the lists of contacts against the processor's, every so many steps.
  * - `NEDO_RESIDUAL` prints how far from solved every so many steps are.
  * - `NEDO_PROGRAMS` then runs it again, and prints what each program costs in the last so many steps by the GPU's
  *   own clock. With `NEDO_WARM` at the step before those, both times are of the same steps.
@@ -50,11 +51,36 @@ import kotlin.time.TimeSource
  * - `NEDO_GPU=direct` goes to the GPU without wgpu, as it does in every GPU test.
  * - `NEDO_WEIGHTS` names a file of weights for the network to work with, and not the reference's.
  * - `NEDO_OUT` names a file for the saved frames.
+ * - `NEDO_LED` is a share of the cloth, its uppermost part, that is not solved for but led where a run before had it: see [solveOnly].
+ *   `NEDO_LED=0` does all of that but leads nothing, to compare with.
  *
  * What this library adds to the reference's method is off here: no stays, no friction holds, no contact between the
  * cloth's triangles and the body's beyond the body's push on each vertex.
  */
 class ExampleScene {
+    /** Which vertices are solved for, and where the cloth was after each step, if some of it is to be led. */
+    private class Led(val free: BooleanArray, val path: List<FloatArray>)
+
+    private var led: Led? = null
+
+    private suspend fun lead(gpu: Gpu, example: Example, steps: Int, share: Double) {
+        val solver = solver(gpu, example)
+        solver.setVelocity(example.velocity)
+        val path = arrayListOf(FloatArray(example.start.size) { example.start[it].toFloat() })
+        for (step in 1..steps) {
+            walk(gpu, solver, example, step - 1, step) { _, encoder ->
+                solver.step(encoder)
+                encoder.submit()
+            }
+            val x = suspendCoroutine { waiting -> solver.read { waiting.resume(it) } }
+            path += FloatArray(example.start.size) { x[it].toFloat() }
+        }
+        solver.close()
+        val count = example.model.vertexCount
+        val upper = (0 until count).sortedByDescending { example.start[3 * it + 1] }.take((share * count).toInt())
+        led = Led(BooleanArray(count) { true }.also { free -> for (v in upper) free[v] = false }, path)
+    }
+
     @Test
     fun runs(): GpuTestResult = gpuTest { card ->
         val path = setting("NEDO_EXAMPLE") ?: return@gpuTest
@@ -68,6 +94,7 @@ class ExampleScene {
         println(
             "EXAMPLE $path on ${gpu.name}, 16-bit floats ${gpu.halves}, matrix cores ${gpu.matrixCores}, teams of ${gpu.team}, unasked work ${if (gpu.leavesOut) "left out" else "looked at"}: $example, $steps steps",
         )
+        setting("NEDO_LED")?.let { lead(gpu, example, steps, it.toDouble()) }
         // As the reference is timed: once the first steps have made every program and every list its room.
         val frames = run(gpu, example, steps, setting("NEDO_WARM")?.toInt() ?: 0)
         setting("NEDO_OUT")?.let { out -> writeFloats(out, frames.reduce { all, frame -> all + frame }) }
@@ -85,6 +112,7 @@ class ExampleScene {
         println("EXAMPLE network ${Arrangement.name(network)}")
         val plan = example.plan
         return GpuSolver(gpu, example.model, plan.physics, plan.solver, weights, example.start, example.carried, network, example.motion)
+            .also { solver -> led?.let { solver.solveOnly(it.free) } }
     }
 
     /** Takes the steps after [taken] up to [upTo], and all that lists of contacts without room left undone again. */
@@ -104,6 +132,7 @@ class ExampleScene {
                     example.move(example.carried, next)
                     solver.moveCollider()
                 }
+                led?.let { solver.pin(DoubleArray(example.start.size) { i -> it.path[next][i].toDouble() }) }
                 step(next, encoder)
             }
             val found = suspendCoroutine { waiting -> solver.searched { waiting.resume(it) } }
@@ -136,7 +165,10 @@ class ExampleScene {
             var recorded = TimeSource.Monotonic.markNow()
             walk(gpu, solver, example, upTo - (upTo - 1) % stride - 1, upTo) { step, encoder ->
                 residual.record(solver, step, encoder)
-                drawn.look(solver, step)
+                if (looksAt(step) && wasTaken(solver)) {
+                    drawn.look(solver, step)
+                    lists(gpu, solver, step)
+                }
                 recording += recorded.elapsedNow()
                 recorded = TimeSource.Monotonic.markNow()
             }
@@ -157,6 +189,12 @@ class ExampleScene {
         println(
             "EXAMPLE steps ${untimed + 1} to $steps in $all: ${all / timed} a step, ${recording / timed} of it recording, " +
                 "${(found.searches - before).toDouble() / timed} searches a step, " +
+                "${(
+                    gpu.ints(
+                        solver.search.control,
+                        GpuSearch.CONTROL,
+                    )[GpuSearch.CONTROL_FEW_SEARCHES] - gone[GpuSearch.CONTROL_FEW_SEARCHES]
+                    ).toDouble() / timed} of them for only a few, " +
                 "${residual.recorded.toDouble() / steps} proposals a step recorded in all, " +
                 "at last ${found.vertexPairs} vertex pairs and ${found.edgePairs} edge pairs",
         )
@@ -174,6 +212,30 @@ class ExampleScene {
         residual.close()
         solver.close()
         return frames
+    }
+
+    private fun looksAt(step: Int) =
+        listOf("NEDO_DRAWN", "NEDO_LISTS").mapNotNull { setting(it)?.toInt() }.any { it > 0 && step % it == 0 }
+
+    /** Whether the last step had room for its contacts. If not, it is taken again, and until then its lists are cut short and nothing has moved. */
+    private suspend fun wasTaken(solver: GpuSolver): Boolean =
+        suspendCoroutine { done -> solver.searched { done.resume(it) } }.failure == null
+
+    /** Every so many steps, as `NEDO_LISTS` says, checks that no pair is missing from the lists. */
+    private suspend fun lists(gpu: Gpu, solver: GpuSolver, step: Int) {
+        val every = setting("NEDO_LISTS")?.toInt() ?: return
+        if (step % every != 0) return
+        val checked = ListCheck(gpu, solver.settings).check(
+            solver,
+            suspendCoroutine { done ->
+                solver.searched { done.resume(it) }
+            },
+            "step $step",
+        )
+        println(
+            "EXAMPLE lists after step $step have all ${checked.pairs} pairs, with ${checked.again} vertices searched for again, " +
+                "after ${checked.few} searches for only a few",
+        )
     }
 
     /** How many of the first [count] pairs in [list] do not push, being neighbours in the mesh. */

@@ -28,6 +28,8 @@ const FOUND: u32 = 128u;
 const SECOND: u32 = 0x80000000u;
 var<workgroup> found: array<u32, FOUND>;
 var<workgroup> finds: atomic<u32>;
+// Who the workgroup's seekers are.
+var<workgroup> seeker_names: array<u32, SEEKERS>;
 
 // Where the workgroup's pairs start in the list.
 var<workgroup> first_found: u32;
@@ -43,8 +45,18 @@ fn find(seeker: Seeker, team: u32, at: u32) {
 
 // Compares the seeker's box with that at one place.
 fn compare(seeker: Seeker, team: u32, at: u32) {
-    if (is_near(seeker, at)) {
+    if (!is_near(seeker, at)) {
+        return;
+    }
+    if (seeker.kind == NOT_FEW) {
         find(seeker, team, at);
+        return;
+    }
+    let all = taken(seeker, at);
+    for (var nth = 0u; nth < 3u; nth++) {
+        if (all[nth] != NOTHING) {
+            find(seeker, team, all[nth]);
+        }
     }
 }
 
@@ -123,6 +135,7 @@ fn look_for(seeker: Seeker, is_there: bool, grid: Grid, me: Lane) {
     let lane = me.index % LANES;
     if (lane == 0u) {
         atomicStore(&run_ends[team], 0u);
+        seeker_names[team] = seeker.name;
     }
     if (me.index == 0u) {
         atomicStore(&finds, 0u);
@@ -146,7 +159,6 @@ fn look_for(seeker: Seeker, is_there: bool, grid: Grid, me: Lane) {
         if (turn >= count) {
             break;
         }
-        // The second seeker is the one after the first, for vertices and edges alike.
-        write(seeker, first_found + turn, seeker.name - team + found[turn] / SECOND, found[turn] % SECOND);
+        write(seeker, first_found + turn, seeker_names[found[turn] / SECOND], found[turn] % SECOND);
     }
 }

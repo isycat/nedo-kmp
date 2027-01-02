@@ -28,10 +28,10 @@ import kotlin.math.ln
  * [GpuMotion.move].
  */
 public class GpuSolver internal constructor(
-    private val gpu: Gpu,
+    internal val gpu: Gpu,
     internal val model: ClothModel,
     physics: Physics,
-    private val settings: SolverSettings,
+    internal val settings: SolverSettings,
     weights: OptimizerWeights,
     positions: DoubleArray,
     private val collider: Collider?,
@@ -223,15 +223,15 @@ public class GpuSolver internal constructor(
         candidate, optimizer.update, inertial, optimizer.pinnedBuffer, body?.pose ?: noBody, wanted,
     )
     internal val firstMove = make.pass(
-        COMMITTING, "commit", solved, "rrwwwwrr",
+        COMMITTING, "commit", solved, "rwwwwwrr",
         wanted, reference, candidate, firstMoves, control, pairs.shares, inertial, before,
     )
     private val firstMoveAgain = make.counted(
-        search.allowed, GpuSearch.OVER_POINTS, COMMITTING, "commit", "rrwwwwrr",
+        search.allowed, GpuSearch.OVER_POINTS, COMMITTING, "commit", "rwwwwwrr",
         wanted, reference, candidate, firstMoves, control, pairs.shares, inertial, before,
     )
     private val move = make.pass(
-        COMMITTING, "commit", solved, "rrwwwwrr",
+        COMMITTING, "commit", solved, "rwwwwwrr",
         wanted, reference, candidate, optimizer.lastUpdate, control, pairs.shares, inertial, before,
     )
     private val finish =
@@ -688,6 +688,19 @@ private const val MIN_PLANE_REACH = 0.01
 private fun planeReach(physics: Physics): Double = maxOf(MIN_PLANE_REACH, PLANE_REACH_RADII * physics.bodyContactRadius)
 
 /**
+ * From the next recorded step on only the vertices that [free] has are solved for, or all where it is null. The others go where
+ * [GpuSolver.pin] says, as pinned ones do. They still push and stop the cloth around them, but no force on them is worked out.
+ * Vertices that the model pins stay pinned.
+ */
+internal fun GpuSolver.solveOnly(free: BooleanArray?) {
+    val count = model.vertexCount
+    val led = free?.let { BooleanArray(count) { v -> model.pinned[v] || !free[v] } }
+    gpu.write(optimizer.pinnedBuffer, IntArray(count) { if ((led ?: model.pinned)[it]) 1 else 0 })
+    body?.lead(led)
+    elastic.lead(led)
+}
+
+/**
  * Records the gradient of the step energy at the candidate being worked out, or [atRest] with friction measured
  * over the whole of the last step.
  */
@@ -701,13 +714,13 @@ internal fun GpuSolver.evaluate(encoder: GpuEncoder, atRest: Boolean = false) {
 
 /** As [evaluate], right after a move, with the pairs that it was sifted for. */
 private fun GpuSolver.evaluateMoved(encoder: GpuEncoder) {
-    body?.look(encoder)
+    body?.look(encoder, solvedOnly = true)
     if (elastic.lays) {
         elastic.evaluateLaying(encoder)
     } else {
         pairs.lay(encoder, moved = true)
         if (pairs.early) pairs.push(encoder, moved = true)
-        elastic.evaluate(encoder)
+        elastic.evaluate(encoder, solvedOnly = true)
     }
     if (!pairs.early) pairs.push(encoder, moved = true)
 }

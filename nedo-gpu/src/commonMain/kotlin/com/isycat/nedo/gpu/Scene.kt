@@ -48,6 +48,9 @@ internal enum class SceneValue(val real: Boolean = false) {
     /** How many workgroups take turns at the pairs that are sifted. See sift.wgsl. */
     STRIDERS,
 
+    /** The most vertices that a search for only a few is for. See few.wgsl. */
+    MOST_FEW,
+
     /** Where a step's first guess starts: 0 where velocity takes the cloth, 1 adaptive, 2 in free fall. */
     START,
 

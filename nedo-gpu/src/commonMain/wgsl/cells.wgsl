@@ -126,20 +126,29 @@ const CONTROL_TURNS: u32 = 48u;
 const CONTROL_TOUCH: u32 = 80u;
 const CONTROL_MOVE: u32 = 96u;
 
+// How many vertices a search for only a few would be for, after the last move. See few.wgsl.
+const CONTROL_FEW: u32 = 114u;
+// How many of the searches were for only a few.
+const CONTROL_FEW_SEARCHES: u32 = 115u;
+// Whether the last search was for only a few.
+const CONTROL_IS_FEW: u32 = 119u;
+// How many vertices, triangles and edges the last of them was for.
+const CONTROL_FEW_POINTS: u32 = 116u;
+const CONTROL_FEW_FACES: u32 = 117u;
+const CONTROL_FEW_EDGES: u32 = 118u;
+
 // The bit of a pair's second number that says the pair pushes apart.
 const PUSHES: u32 = 0x80000000u;
 
 
-// The passes of a search: over all vertices, over all triangles and edges, over the cells of both grids as scan.wgsl
-// takes them, over all vertices and then the cloth's edges as they look for others (SEEKERS to a workgroup, see seekers.wgsl).
+// The passes of a search, and those that are to run only after one: over all vertices, over all triangles and edges, over the cells of
+// both grids as scan.wgsl takes them, over whoever looks for others (SEEKERS to a workgroup, see seekers.wgsl), over the pairs found, to
+// sort them (sort.wgsl), and over pairs in turns, as sift.wgsl makes them and pairs.wgsl.
 const OVER_POINTS: u32 = 0u;
 const OVER_PRIMITIVES: u32 = 1u;
 const OVER_CELLS: u32 = 2u;
 const CELLS_A_GROUP: u32 = 4096u;
 const OVER_SEEKERS: u32 = 3u;
-// Over the pairs the last search found, to sort them. See sort.wgsl.
 const PAIRS_A_GROUP: u32 = 256u;
 const OVER_PAIRS: u32 = 4u;
-// The passes over the pairs, and before that over those whose boxes are near, that sift.wgsl and pairs.wgsl make. The first, where they are to run only if the move before them asked for a
-// search.
 const OVER_STRIDES: u32 = 5u;

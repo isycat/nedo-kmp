@@ -37,32 +37,47 @@ const FEW: u32 = 64u;
 // When there is to be a search, the passes of the search get their workgroups, and otherwise none. Once a
 // search has failed there are no more, until room has been made for what it found.
 fn decide_on(is_asked: bool) {
-    let search = (control[CONTROL_SEARCH] != 0u || is_asked) && control[CONTROL_FULL] == 0u;
+    let any = (control[CONTROL_SEARCH] != 0u || is_asked) && control[CONTROL_FULL] == 0u;
+    // One that the cloth did not ask for is for all: there may be no lists yet.
+    let few = any && control[CONTROL_SEARCH] == 0u && scene.most_few > 0u && control[CONTROL_FEW] <= scene.most_few;
     control[CONTROL_SEARCH] = 0u;
     control[CONTROL_STOPPED] = 0u;
-    if (search) {
+    if (any) {
         control[CONTROL_SEARCHES] += 1u;
+        control[CONTROL_IS_FEW] = u32(few);
         control[CONTROL_VERTEX_PAIRS] = 0u;
         control[CONTROL_EDGE_PAIRS] = 0u;
         control[CONTROL_VERTEX_CANDIDATES] = 0u;
         control[CONTROL_EDGE_CANDIDATES] = 0u;
         control[CONTROL_FACE_EXTENT] = 0u;
         control[CONTROL_EDGE_EXTENT] = 0u;
+        control[CONTROL_FEW_POINTS] = 0u;
+        control[CONTROL_FEW_FACES] = 0u;
+        control[CONTROL_FEW_EDGES] = 0u;
         for (var band = 0u; band < 2u * BANDS; band++) {
             control[CONTROL_TURNS + band] = 0u;
         }
     }
+    var looking = groups_of(SEEKERS, scene.points) + groups_of(SEEKERS, scene.edges);
+    if (few) {
+        control[CONTROL_FEW_SEARCHES] += 1u;
+        // What is found goes behind the pairs of the last search for all.
+        control[CONTROL_VERTEX_PAIRS] = control[CONTROL_ENDS + BANDS - 1u];
+        control[CONTROL_EDGE_PAIRS] = control[CONTROL_ENDS + 2u * BANDS - 1u];
+        // About as many as they have vertices, triangles and edges. If they have more, the same workgroups take turns: see seekers.wgsl.
+        looking = min(looking, groups_of(SEEKERS, 14u * control[CONTROL_FEW]) + 3u);
+    }
     let cells = 2u * grid_cells();
     let primitives = scene.all_faces + scene.all_edges;
-    allow(OVER_POINTS, select(0u, groups(scene.points), search));
-    allow(OVER_PRIMITIVES, select(0u, groups(max(primitives, scene.points)), search));
-    allow(OVER_CELLS, select(0u, groups_of(CELLS_A_GROUP, cells), search));
-    allow(OVER_SEEKERS, select(0u, groups_of(SEEKERS, scene.points) + groups_of(SEEKERS, scene.edges), search));
-    allow(OVER_STRIDES, select(0u, scene.striders, search));
-    if (!search) {
+    allow(OVER_POINTS, select(0u, groups(scene.points), any));
+    allow(OVER_PRIMITIVES, select(0u, groups(max(primitives, scene.points)), any));
+    allow(OVER_CELLS, select(0u, groups_of(CELLS_A_GROUP, cells), any));
+    allow(OVER_SEEKERS, select(0u, looking, any));
+    allow(OVER_STRIDES, select(0u, scene.striders, any));
+    if (!any) {
         allow(OVER_PAIRS, 0u);
     }
-    gate[0] = select(0u, 1u, search);
+    gate[0] = select(0u, 1u, any);
     gate[1] = 1u;
     gate[2] = 1u;
 }

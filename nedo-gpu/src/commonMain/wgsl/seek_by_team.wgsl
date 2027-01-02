@@ -15,6 +15,15 @@ const HELD: u32 = 4u;
 var<private> kept: vec4<u32>;
 var<private> held: u32;
 
+fn hold(all: vec3<u32>) {
+    for (var nth = 0u; nth < 3u; nth++) {
+        if (all[nth] != NOTHING) {
+            kept = vec4<u32>(all[nth], kept.xyz);
+            held++;
+        }
+    }
+}
+
 // Writes what the team holds back.
 fn give(seeker: Seeker, me: Lane) {
     let end = subgroupInclusiveAdd(held);
@@ -60,6 +69,8 @@ fn unpacked(rows: vec2<u32>, grid: Grid, group: u32) -> Rows {
 // Looks through all cells around the seeker. The team goes through as many runs at a time as it has lanes, whichever
 // groups they are of: most groups have few places, and lanes that wait for the next group do nothing.
 fn look(seeker: Seeker, grid: Grid, me: Lane) {
+    // A triangle may find three vertices at once.
+    let most = select(HELD, HELD - 2u, seeker.kind == 1u);
     let first_rows = rows_in(seeker, grid, 0u);
     let second_rows = rows_in(seeker, grid, 1u);
     let third_rows = rows_in(seeker, grid, 2u);
@@ -117,10 +128,14 @@ fn look(seeker: Seeker, grid: Grid, me: Lane) {
             }
             let at = place + subgroupShuffle(shift, lane);
             if (place < places && is_near(seeker, at)) {
-                kept = vec4<u32>(at, kept.xyz);
-                held++;
+                if (seeker.kind == NOT_FEW) {
+                    kept = vec4<u32>(at, kept.xyz);
+                    held++;
+                } else {
+                    hold(taken(seeker, at));
+                }
             }
-            if (subgroupAny(held == HELD)) {
+            if (subgroupAny(held >= most)) {
                 give(seeker, me);
             }
         }

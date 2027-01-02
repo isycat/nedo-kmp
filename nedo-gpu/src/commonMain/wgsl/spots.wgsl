@@ -22,6 +22,15 @@ fn level_of(spot: vec4<i32>) -> u32 {
     return u32(spot.w) >> 30u;
 }
 
+// With a mark in the last of these bits, for the passes that compare boxes: see wrap.wgsl.
+fn marked(spot: vec4<i32>, is_marked: bool) -> vec4<i32> {
+    return vec4<i32>(spot.xyz, spot.w | select(0, i32(0x80000000u), is_marked));
+}
+
+fn has_mark(spot: vec4<i32>) -> bool {
+    return spot.w < 0;
+}
+
 fn left_over(spot: vec4<i32>) -> vec3<i32> {
     return (vec3<i32>(spot.w) >> vec3<u32>(0u, 10u, 20u)) & vec3<i32>(1023);
 }

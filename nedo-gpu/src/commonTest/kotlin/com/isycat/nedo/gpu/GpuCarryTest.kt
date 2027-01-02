@@ -2,9 +2,6 @@ package com.isycat.nedo.gpu
 
 import com.isycat.nedo.sim.ClothModel
 import com.isycat.nedo.sim.Collider
-import com.isycat.nedo.sim.ContactDetector
-import com.isycat.nedo.sim.ContactFilter
-import com.isycat.nedo.sim.ContactPairs
 import com.isycat.nedo.sim.Intersections
 import com.isycat.nedo.sim.Physics
 import com.isycat.nedo.sim.SolverSettings
@@ -111,6 +108,7 @@ class GpuCarryTest {
         var searches = 0
         var most = 0
         var inTheAir = 0
+        var few = 0
         for (step in 1..STEPS) {
             val (found, _) = solver.take(gpu) { encoder ->
                 // The forces of the pairs that were sifted for the move, and of those that are sifted where it has ended.
@@ -127,69 +125,16 @@ class GpuCarryTest {
             if (found.searches > searches) {
                 searches = found.searches
                 println("$name: $searches searches after step $step")
-                most = maxOf(most, checkLists(gpu, solver, model, found, "$name, step $step"))
+                val lists = ListCheck(gpu, settings).check(solver, found, "$name, step $step")
+                most = maxOf(most, lists.roomy)
+                few = lists.few
             }
             if (step == IN_THE_AIR) inTheAir = searches
         }
-        println("$name: $searches searches in $STEPS steps, at most $most vertices with extra room")
+        println("$name: $searches searches in $STEPS steps, $few of them for only a few, at most $most vertices with extra room")
         log.close()
         solver.close()
         return Flown(inTheAir, most)
-    }
-
-    /** Checks the lists against every pair the processor finds where the vertices were searched, and counts those with extra room. */
-    private suspend fun checkLists(gpu: Gpu, solver: GpuSolver, model: ClothModel, found: Searched, name: String): Int {
-        val count = model.vertexCount
-        val numbers = gpu.ints(solver.reference, 7 * count)
-        val places = Points.unpack(numbers.copyOf(6 * count))
-        val levels = numbers.copyOfRange(6 * count, 7 * count)
-        val mesh = solver.search.mesh
-        val query = solver.search.query
-        val reach = settings.gamma * query / 2
-        val detector = ContactDetector(
-            mesh,
-            ContactFilter.of(model.topology, 1, model.stitches),
-            settings.selfContact,
-            ContactFilter.of(model.topology, settings.filterRings, model.stitches),
-        )
-        fun extra(vararg vertices: Int) = (1 shl vertices.maxOf { levels[it] }) - 1
-
-        fun name(first: Int, second: Int) = (first.toLong() shl 32) or second.toLong()
-
-        val vertexNeeded = HashSet<Long>()
-        val edgeNeeded = HashSet<Long>()
-        for (extras in listOf(0, 1, 2, 3, 4, 6, 7, 8, 10, 14).filter { it <= 2 * (1 shl levels.max()) - 2 }) {
-            val pairs = ContactPairs()
-            detector.detect(places, (query + extras * reach) * (1 - EDGE), pairs)
-            for (p in 0 until pairs.vertexFaceCount) {
-                val f = 3 * pairs.face[p]
-                val room = extra(pairs.vertex[p]) + extra(mesh.faces[f], mesh.faces[f + 1], mesh.faces[f + 2])
-                if (room == extras) vertexNeeded.add(name(pairs.vertex[p], pairs.face[p]))
-            }
-            for (p in 0 until pairs.edgeEdgeCount) {
-                val a = 2 * pairs.firstEdge[p]
-                val b = 2 * pairs.secondEdge[p]
-                val room = extra(mesh.edges[a], mesh.edges[a + 1]) + extra(mesh.edges[b], mesh.edges[b + 1])
-                if (room == extras) edgeNeeded.add(name(pairs.firstEdge[p], pairs.secondEdge[p]))
-            }
-        }
-        fun listed(list: IntArray) = (0 until list.size / 2).mapTo(HashSet()) {
-            name(
-                list[2 * it],
-                list[2 * it + 1] and GpuSearch.PUSHES.inv(),
-            )
-        }
-        val vertexListed = listed(gpu.ints(solver.search.vertexPairs, 2 * found.vertexPairs))
-        val edgeListed = listed(gpu.ints(solver.search.edgePairs, 2 * found.edgePairs))
-        assertEquals(
-            0,
-            vertexNeeded.count {
-                it !in vertexListed
-            },
-            "$name: pairs of a vertex and a triangle missed, of ${vertexNeeded.size}",
-        )
-        assertEquals(0, edgeNeeded.count { it !in edgeListed }, "$name: pairs of edges missed, of ${edgeNeeded.size}")
-        return levels.count { it > 0 }
     }
 
     private companion object {
@@ -205,9 +150,6 @@ class GpuCarryTest {
         const val HELD_BACK = 0.0001
         const val RISING = 12
         const val THROUGH = 48
-
-        /** The share of the search distance within which rounding may leave a pair out. */
-        const val EDGE = 1e-4
 
         /** How far two sums of the same forces, added up in another order, may be apart, and the least force they are measured by, N. */
         const val SAME = 1e-3

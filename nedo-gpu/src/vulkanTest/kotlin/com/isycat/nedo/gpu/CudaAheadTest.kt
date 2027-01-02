@@ -72,6 +72,8 @@ class CudaAheadTest {
         val solver = GpuSolver(gpu, model, Physics(), settings, weights, model.positions(), body, network, motion)
         val encoder = gpu.encoder()
         repeat(2) { solver.step(encoder) }
+        solver.solveOnly(BooleanArray(model.vertexCount) { it % 2 == 0 })
+        solver.step(encoder)
         solver.rest(encoder)
         // Lists that had no room get more, and what pairs held goes on in larger tables.
         solver.makeRoom(Searched(1, MANY_PAIRS, MANY_PAIRS, "no room", 1, holding = MANY_PAIRS), 1)

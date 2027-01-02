@@ -97,6 +97,11 @@ internal class GpuElastic(
     val lays: Boolean get() = aloneLaying != null
     private val pulls: List<Pass>
 
+    /** Which vertices are led, a bit each, and [pulls] without what pulls only on those, or null while none is. */
+    private val led = gpu.buffer("led", 4L * groups(model.vertexCount, Int.SIZE_BITS))
+    private var pullsOnSolved: List<Pass>? = null
+    private val withLed: Lazy<List<Pass>>
+
     init {
         val first = IntArray(held.groups + 1)
         for (v in 0 until held.count) first[held.group[v] + 1]++
@@ -135,7 +140,7 @@ internal class GpuElastic(
         val into = if (make.addsFloats) gradient else mass
         pulls = listOf(
             make.pass(
-                Shaders.SPOTS + give + Shaders.ELASTIC,
+                Shaders.SPOTS + give + Shaders.NONE_LED + Shaders.ELASTIC,
                 "elastic",
                 topology.faceCount + topology.hingeCount,
                 "rrrw",
@@ -146,27 +151,49 @@ internal class GpuElastic(
             ),
             make.pass(give + Shaders.STITCH, "stitch", stitches.count, "rrrw", positions, stitchEnds, stitchRest, into),
         )
+        withLed = lazy {
+            val code = Shaders.SPOTS + give + Shaders.LED + Shaders.ELASTIC
+            val count = topology.faceCount + topology.hingeCount
+            listOf(make.pass(code, "elastic", count, "rrrwr", near.spots, elements, elementRest, into, led)) + pulls.drop(1)
+        }
+    }
+
+    /** Sets which vertices are [led], or that none is. Where pulls are written down first, those left out keep what they were. */
+    fun lead(led: BooleanArray?) {
+        if (led == null) {
+            pullsOnSolved = null
+            return
+        }
+        gpu.write(
+            this.led,
+            IntArray(groups(led.size, Int.SIZE_BITS)) { at ->
+                (0 until Int.SIZE_BITS).fold(0) { bits, n -> bits or (if (led.getOrElse(Int.SIZE_BITS * at + n) { true }) 1 shl n else 0) }
+            },
+        )
+        pullsOnSolved = withLed.value
     }
 
     /**
      * Records one evaluation of the gradient, whose positions have been laid out. With [atRest] friction on the body goes
-     * on from what it had given when the last step began, as those positions have to have been laid out for.
+     * on from what it had given when the last step began, as those positions have to have been laid out for. With [solvedOnly] the
+     * gradient of vertices that are led means nothing.
      */
-    fun evaluate(encoder: GpuEncoder, atRest: Boolean = false) {
+    fun evaluate(encoder: GpuEncoder, atRest: Boolean = false, solvedOnly: Boolean = false) {
         stay.run(encoder)
         val own = if (atRest) aloneAtRest else alone
+        val pulls = pullsOnSolved?.takeIf { solvedOnly } ?: pulls
         for (pass in if (make.addsFloats) listOf(own) + pulls else pulls + own) pass.run(encoder)
     }
 
-    /** As [evaluate], for positions that have not been laid out: that is done on the way. */
+    /** As [evaluate] with `solvedOnly`, for positions that have not been laid out: that is done on the way. */
     fun evaluateLaying(encoder: GpuEncoder) {
         stay.run(encoder)
         checkNotNull(aloneLaying).run(encoder)
-        for (pass in pulls) pass.run(encoder)
+        for (pass in pullsOnSolved ?: pulls) pass.run(encoder)
     }
 
     override fun close() {
-        listOf(elements, elementRest, stitchEnds, stitchRest, mass, stays, stayMembers, nothing, pushed).forEach { it?.close() }
+        listOf(elements, elementRest, stitchEnds, stitchRest, mass, stays, stayMembers, nothing, led, pushed).forEach { it?.close() }
     }
 
     /**

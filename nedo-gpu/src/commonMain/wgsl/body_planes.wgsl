@@ -325,10 +325,16 @@ fn keep_plane(x: Point, moved: vec3<f32>, mine: u32, hit: u32) -> bool {
     return outside;
 }
 
+// Whether vertex v is held where it is told to go, and no push on it is asked for: see GpuSolver.solveOnly. 16 vertices to a number, which a
+// float holds exactly.
+fn is_led(v: u32) -> bool {
+    return ((u32(frame[4u + v / 16u]) >> (v % 16u)) & 1u) != 0u;
+}
+
 @compute @workgroup_size(64)
 fn body_planes(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = id.x;
-    if (v >= scene.cloth) {
+    if (v >= scene.cloth || (PASSES_LED && is_led(v))) {
         return;
     }
     var x = point(v);

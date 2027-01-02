@@ -59,7 +59,7 @@ fn ahead_of(v: u32) -> vec3<f32> {
 }
 
 fn reach(v: u32) -> f32 {
-    return scene.reach + extra_room(u32(reference[level_at(v)]));
+    return scene.reach + extra_room(level_in(reference[level_at(v)]));
 }
 
 // What a workgroup adds up, which its invocations hand on.

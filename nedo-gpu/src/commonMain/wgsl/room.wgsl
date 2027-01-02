@@ -10,6 +10,16 @@ fn extra_room(level: u32) -> f32 {
     return scene.reach * f32((1u << level) - 1u);
 }
 
+// With the level, in bits of their own: whether the vertex's pairs were searched for again since all were, and whether it has
+// used up so much of its room that the next search had better be for it too. See few.wgsl.
+const AGAIN: i32 = 4;
+const SPENT: i32 = 8;
+
+// The level in what is noted of a vertex there.
+fn level_in(noted: i32) -> u32 {
+    return u32(noted) & 3u;
+}
+
 // The number of a vertex's level in the buffer of six numbers a vertex that it lies behind.
 fn level_at(v: u32) -> u32 {
     return 6u * scene.points + v;

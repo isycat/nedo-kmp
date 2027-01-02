@@ -23,3 +23,12 @@ fn margin_at(reach: f32) -> f32 {
 fn reach_of(p: vec3<f32>) -> f32 {
     return max(1.0, max(abs(p.x), max(abs(p.y), abs(p.z))));
 }
+
+// What goes with a box: whether its primitive moves, and whether a corner of it was searched for again since all were, which the
+// pairs of the last search for all are then not to be trusted about. See sift.wgsl.
+const MOVES: u32 = 1u;
+const IS_AGAIN: u32 = 2u;
+
+fn told_of(does_move: bool, again: bool) -> u32 {
+    return select(0u, MOVES, does_move) | select(0u, IS_AGAIN, again);
+}
