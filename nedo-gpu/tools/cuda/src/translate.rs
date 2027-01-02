@@ -38,6 +38,23 @@ pub fn translate(wgsl: &str, entry: &str) -> Result<Translated> {
     Ok(Translated { code: writer.out, workgroup: module.entry_points[index].workgroup_size, counted: true })
 }
 
+/// Every row of workgroups is a network of its own where NETWORKS_EACH says, a bit for each, which buffers hold something for
+/// every network, one after another.
+const ROWS: &str = r#"#ifdef NETWORKS_EACH
+FN void one_of(const Buffers& buffers, Place place) {
+    Buffers own = buffers;
+    UNROLL for (u32 i = 0; i < SLOTS; i++) {
+        if (!(NETWORKS_EACH >> i & 1)) continue;
+        own.buffer[i].bytes /= place.groups.y;
+        own.buffer[i].data = (char*)own.buffer[i].data + place.group.y * own.buffer[i].bytes;
+    }
+    program_of(own, place);
+}
+#else
+FN void one_of(const Buffers& buffers, Place place) { program_of(buffers, place); }
+#endif
+"#;
+
 /// The program [entry] of fused.h, for the [numbers] defined.
 fn fused(numbers: &str, entry: &str) -> Result<Translated> {
     let number = |name: &str| {
@@ -47,7 +64,7 @@ fn fused(numbers: &str, entry: &str) -> Result<Translated> {
     let workgroup = [32 * number("WARPS")?, 1, 1];
     let name = entry.to_uppercase();
     let code = format!(
-        "{PRELUDE}{numbers}\n#define {name}\n{}{FUSED}\nFN void one_of(const Buffers& buffers, Place place) {{ {entry}(buffers, place); }}\n{}",
+        "{PRELUDE}{numbers}\n#define {name}\n{}{FUSED}\n#define program_of {entry}\n{ROWS}{}",
         buffers(number("SLOTS")?),
         ways_in(workgroup, "", true, false),
     );

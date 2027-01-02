@@ -81,7 +81,12 @@ internal class NetworkTrial(private val gpu: Gpu, private val weights: Optimizer
             // Without the weights fetched into the memory a workgroup shares: where that memory is slow, this is the faster.
             val direct = Shares(shares.tile, shares.blocks, shares.tile / 4, shares.sums)
             val bytes = Tiling.bytes(width, gpu).takeIf { gpu.matrixCores.isEmpty() && gpu.multiplies.isEmpty() }
-            return (usual + MatrixPrograms.all(width, gpu) + Together.all(width, gpu).take(1) + shares + direct + listOfNotNull(bytes)).distinct()
+            return (
+                usual + MatrixPrograms.all(
+                    width,
+                    gpu,
+                ) + Together.all(width, gpu).take(1) + shares + direct + listOfNotNull(bytes)
+                ).distinct()
         }
 
         /** The one of [kinds] to use when they took [times]. */

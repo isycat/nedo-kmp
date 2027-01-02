@@ -43,7 +43,20 @@ internal actual fun testedCuda(onProcessor: Boolean): Gpu? {
     val driver = asked("NEDO_LIBCUDA") ?: cudaDriver
     // A stand-in for the driver runs only what its own stand-in for the compiler makes.
     val ahead = CudaAhead.takeIf { asked("NEDO_AHEAD") != "off" }
-    return cudaGpu(driver) { code, entry -> ahead?.assembly(code, entry) ?: tool.assembly(code, entry) }
+    return cudaGpu(driver) { code, entry ->
+        val made = ahead?.assembly(code, entry) ?: tool.assembly(code, entry)
+        if (SeveralNetworks.WITHOUT_CORES in code) withoutCores(made) else made
+    }
+}
+
+/** [made] with every product of the matrix cores replaced by a few plain instructions that read and write the same numbers. */
+private fun withoutCores(made: CudaAssembly): CudaAssembly {
+    val product = Regex("""mma\.sync\S+ \{([^}]*)\}, \{([^}]*)\}, \{([^}]*)\}, \{[^}]*\};""")
+    val text = product.replace(made.text.decodeToString()) { found ->
+        val (sums, states, weights) = found.groupValues.drop(1).map { it.split(", ") }
+        (sums.zip(states) + sums.zip(weights)).joinToString("\n") { (sum, number) -> "xor.b32 $sum, $sum, $number;" }
+    }
+    return CudaAssembly(text.encodeToByteArray(), made.workgroup, made.counted)
 }
 
 internal actual fun replays(gpu: Gpu): String? =

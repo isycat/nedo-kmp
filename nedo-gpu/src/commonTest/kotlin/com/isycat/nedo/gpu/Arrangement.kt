@@ -17,7 +17,13 @@ internal object Arrangement {
             "shares-${kind.tile}-${kind.blocks}-${kind.vertices}-${kind.sums}"
         is Together -> "cores-${kind.tile}-${kind.cores.sums.drop(1)}"
         is Fused -> "fused"
-        is MatrixPrograms -> if (kind.products == Products.NVIDIA) "registers" else MATRIX + kind.products.name.lowercase().replace('_', '-')
+        is MatrixPrograms -> if (kind.products ==
+            Products.NVIDIA
+        ) {
+            "registers"
+        } else {
+            MATRIX + kind.products.name.lowercase().replace('_', '-')
+        }
         else -> error("$kind has no name")
     }
 
@@ -28,7 +34,8 @@ internal object Arrangement {
     fun named(name: String): NetworkKind = when (name) {
         "fused" -> Fused
         "registers" -> MatrixPrograms(Products.NVIDIA)
-        else -> Products.entries.firstOrNull { MATRIX + it.name.lowercase().replace('_', '-') == name }?.let(::MatrixPrograms) ?: tiling(name)
+        else -> Products.entries.firstOrNull { MATRIX + it.name.lowercase().replace('_', '-') == name }?.let(::MatrixPrograms)
+            ?: tiling(name)
     }
 
     private fun tiling(name: String): Tiling {

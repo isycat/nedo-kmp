@@ -95,7 +95,9 @@ internal class GpuBody(
             given("BODY_BALLS", BALL * topology.faceCount) + lists.names
         val sorting = names + Shaders.BODY_GRID + Shaders.BODY_SORT
         val scanning =
-            given("BODY_CELLS", cells) + "fn scan_size() -> u32 {\n    return BODY_CELLS;\n}\nfn beside() -> vec3<u32> {\n    return vec3<u32>();\n}\n" + Shaders.SCAN
+            given("BODY_CELLS", cells) +
+                "fn scan_size() -> u32 {\n    return BODY_CELLS;\n}\nfn beside() -> vec3<u32> {\n    return vec3<u32>();\n}\n" +
+                Shaders.SCAN
         fun sort(entry: String) = make.pass(sorting, entry, topology.faceCount, "rrrwrw", pose, mesh, frame, tally, starts, items)
         fun scan(entry: String, count: Int) = make.pass(scanning, entry, count, "rww", tally, starts, sums)
         // The second sort takes the counts back to zero.

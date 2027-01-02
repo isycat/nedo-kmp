@@ -74,29 +74,26 @@ class GpuFastClothTest {
         run(gpu, "a tube let go", Scene(tube(0.9 * RADIUS), tube(1.5 * RADIUS), faces.toIntArray(), DoubleArray(3 * around * high)))
     }
 
-    /** How a ball at 8 m/s throws sheets about takes more proposals to work out than the usual few, and one at 1 m/s doesn't. */
+    /**
+     * A ball at 8 m/s goes far less deep into the sheets with more proposals than the usual few, and stretches them less. One at 1 m/s
+     * takes no more. Where the sheets are thrown to says little: with as many proposals it lies 9 to 32 mm apart from one GPU to another.
+     */
     @Test
     fun aStepWithAFastHitTakesMoreProposals(): GpuTestResult = gpuTest { gpu ->
         // Every step searches: with lists that are kept, the run with few proposals, here to compare with, goes in deeper than any may.
         val exact = settings.copy(exactRepeats = true, hitIterations = 0, reuseContacts = false)
         val more = exact.copy(hitIterations = settings.hitIterations)
         val slow = listOf(exact, more).map { run(gpu, "a ball at 1 m/s", dart(1.0), settings = it) }
-        assertTrue(slow[0].contentEquals(slow[1]), "a slow hit took more proposals")
-        val solved = run(gpu, "a ball at 8 m/s, solved", dart(8.0), 0.02, settings = exact.copy(iterations = 30), steps = HIT_STEPS)
-        val (few, enough) = listOf(exact, more).map { with ->
-            val x =
-                run(
-                    gpu,
-                    "a ball at 8 m/s, up to ${maxOf(with.iterations, with.hitIterations)} proposals",
-                    dart(8.0),
-                    0.02,
-                    settings = with,
-                    steps = HIT_STEPS,
-                )
-            x.indices.step(3).map { v -> sqrt((v until v + 3).sumOf { (x[it] - solved[it]) * (x[it] - solved[it]) }) }.average()
+        assertTrue(slow[0].x.contentEquals(slow[1].x), "a slow hit took more proposals")
+        val (few, enough) = listOf(exact, more).map {
+            val name = "a ball at 8 m/s, up to ${maxOf(it.iterations, it.hitIterations)} proposals"
+            run(gpu, name, dart(8.0), 0.02, settings = it, steps = HIT_STEPS)
         }
-        println("a ball at 8 m/s: ${1000 * few} mm from the solved run with 5 proposals, ${1000 * enough} mm with up to 15")
-        assertTrue(enough < 0.75 * few, "more proposals ended ${1000 * enough} mm from the solved run, and few ${1000 * few} mm")
+        assertTrue(
+            enough.deepest < 0.5 * few.deepest,
+            "more proposals let the ball ${1000 * enough.deepest} mm in, few ${1000 * few.deepest} mm",
+        )
+        assertTrue(enough.stretched < few.stretched, "more proposals stretched edges ${enough.stretched} times, few ${few.stretched} times")
     }
 
     /** Sheets stood on their side in the way of a ball that darts through them at [speed], m/s, and stops dead where it began. */
@@ -132,6 +129,9 @@ class GpuFastClothTest {
         val path: (Double) -> Double = { 0.0 },
     )
 
+    /** Where a run left every vertex, how deep any was in the ball at the worst, m, and how far one edge in a hundred was stretched. */
+    private class Ended(val x: DoubleArray, val deepest: Double, val stretched: Double)
+
     private suspend fun run(
         gpu: Gpu,
         name: String,
@@ -140,7 +140,7 @@ class GpuFastClothTest {
         longest: Double = LONGEST,
         settings: SolverSettings = this.settings,
         steps: Int = STEPS,
-    ): DoubleArray {
+    ): Ended {
         val model = ClothModel.ofRestMesh(scene.rest, scene.faces)
         val collider = Ball.collider()
         val still = collider.next.copyOf()
@@ -178,7 +178,7 @@ class GpuFastClothTest {
         )
         assertTrue(deepest < allowed, "$name went ${1000 * deepest} mm into the ball")
         assertTrue(stretched < longest, "$name: one edge in a hundred was stretched to $stretched times its length")
-        return x
+        return Ended(x, deepest, stretched)
     }
 
     /** What one edge in a hundred is stretched to at least, in rest lengths. */

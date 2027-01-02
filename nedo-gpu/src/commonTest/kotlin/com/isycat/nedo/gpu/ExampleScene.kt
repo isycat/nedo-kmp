@@ -216,7 +216,13 @@ class ExampleScene {
      */
     private suspend fun loop(gpu: Gpu, example: Example, steps: Int) {
         val weights = weightsAsked(PublishedWeights::load)
-        val network = if (setting("NEDO_NETWORK") == null) NetworkTrial(gpu, weights, example.model).fastest() else Arrangement.asked(weights.width, gpu)
+        val network = if (setting("NEDO_NETWORK") ==
+            null
+        ) {
+            NetworkTrial(gpu, weights, example.model).fastest()
+        } else {
+            Arrangement.asked(weights.width, gpu)
+        }
         println("EXAMPLE loop network ${Arrangement.name(network)}")
         val plan = example.plan
         for ((stepsALook, looksAhead) in listOf(1 to 1, GpuSimulator.STEPS_A_LOOK to 2)) {

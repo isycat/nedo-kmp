@@ -31,7 +31,10 @@ class CudaAheadTest {
             for ((name, program) in wanted) {
                 val made = tool.assembly(program.code, program.entry)
                 val lines = made.text.decodeToString().trimEnd('\u0000').lines().filterNot { it.trimStart().startsWith("//") }
-                write("$folder/$name.ptx", "// ${made.workgroup.joinToString(" ")} ${if (made.counted) 1 else 0}\n${lines.joinToString("\n")}")
+                write(
+                    "$folder/$name.ptx",
+                    "// ${made.workgroup.joinToString(" ")} ${if (made.counted) 1 else 0}\n${lines.joinToString("\n")}",
+                )
             }
             return write("$folder/$SOURCES", "$sources\n")
         }
@@ -47,11 +50,11 @@ class CudaAheadTest {
     private fun wanted(): Map<String, Wanted> {
         val gpu = Asked()
         gpu.program("condition", CudaGpu.CONDITION, "condition", emptyList())
-        val some = listOf(false, true)
-        for (planes in some) for (reuse in some) for (exact in some) for (touches in some) {
+        // Every mix of four settings that change the programs.
+        repeat(1 shl 4) { mix ->
+            val (planes, reuse, exact, touches) = List(4) { mix shr it and 1 == 1 }
             val settings = SolverSettings(reuseContacts = reuse, bodyAsPlanes = planes, exactRepeats = exact, selfContact = touches)
-            solve(gpu, sheet(SMALL, sewn = touches), settings, null)
-            for (parts in listOf(1, 2)) solve(gpu, sheet(SMALL, sewn = touches), settings, boxes(parts))
+            for (body in listOf(null, boxes(1), boxes(2))) solve(gpu, sheet(SMALL, sewn = touches), settings, body)
         }
         // Programs for bodies of more parts differ in the room they have for them.
         for (parts in listOf(16, 64, MOST_PARTS)) solve(gpu, sheet(SMALL, sewn = false), SolverSettings(bodyAsPlanes = true), boxes(parts))
@@ -62,14 +65,17 @@ class CudaAheadTest {
     private fun solve(gpu: Gpu, model: ClothModel, settings: SolverSettings, body: Collider?) {
         val weights = PublishedWeights.load()
         val network = NetworkKind.of(weights.width, gpu)
-        val motion = body?.let { Motion(FloatArray(2 * it.next.size) { at -> it.next[at % it.next.size].toFloat() }, doubleArrayOf(0.0, 1.0)) }
+        val motion = body?.let {
+            Motion(FloatArray(2 * it.next.size) { at -> it.next[at % it.next.size].toFloat() }, doubleArrayOf(0.0, 1.0))
+        }
         val solver = GpuSolver(gpu, model, Physics(), settings, weights, model.positions(), body, network, motion)
         val encoder = gpu.encoder()
         repeat(2) { solver.step(encoder) }
         solver.rest(encoder)
         // Lists that had no room get more, and what pairs held goes on in larger tables.
         solver.makeRoom(Searched(1, MANY_PAIRS, MANY_PAIRS, "no room", 1, holding = MANY_PAIRS), 1)
-        GpuView(gpu, solver, Skin(IntArray(model.vertexCount) { it }, FloatArray(2 * model.vertexCount), IntArray(model.vertexCount))).close()
+        val skin = Skin(IntArray(model.vertexCount) { it }, FloatArray(2 * model.vertexCount), IntArray(model.vertexCount))
+        GpuView(gpu, solver, skin).close()
         solver.close()
     }
 

@@ -32,8 +32,8 @@ import platform.posix.memcpy
  * @param maker what has the programs.
  */
 internal fun cudaGpu(driver: String = cudaDriver, maker: CudaMaker = CudaAhead): CudaGpu? {
-    val calls = functionsOf(driver)?.let { find -> runCatching { CudaCalls(find) }.getOrNull() } ?: return null
-    val card = runCatching { CudaCard.first(calls) }.getOrNull() ?: return null
+    val calls = functionsOf(driver)?.let { find -> runCatching { CudaCalls(find) }.getOrNull() }
+    val card = calls?.let { runCatching { CudaCard.first(it) }.getOrNull() } ?: return null
     return try {
         CudaGpu(calls, card, maker).also { it.prove() }
     } catch (_: IllegalStateException) {
@@ -67,8 +67,13 @@ internal class CudaCard(val device: Int, val name: String, val memory: Long, val
 }
 
 /** A program on the card: [whole] runs a set number of workgroups and [counted] as many as the card has counted. */
-internal class CudaProgram(val label: String, val slots: Int, val workgroup: List<Int>, val whole: COpaquePointer, val counted: COpaquePointer?) :
-    GpuProgram {
+internal class CudaProgram(
+    val label: String,
+    val slots: Int,
+    val workgroup: List<Int>,
+    val whole: COpaquePointer,
+    val counted: COpaquePointer?,
+) : GpuProgram {
     fun way(isCounted: Boolean): COpaquePointer =
         if (isCounted) checkNotNull(counted) { "$label cannot run in counted workgroups" } else whole
 }
@@ -226,7 +231,13 @@ internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private
         }
         val module = module(assembly)
         for ((name, number) in asked.numbers) give(module, name, number)
-        CudaProgram(label, slots.size, assembly.workgroup, function(module, "silk"), if (assembly.counted) function(module, "nedo_counted") else null)
+        CudaProgram(
+            label,
+            slots.size,
+            assembly.workgroup,
+            function(module, "silk"),
+            if (assembly.counted) function(module, "nedo_counted") else null,
+        )
     }
 
     /** Sets a number of a loaded program. One that it does not use is not there. */
@@ -296,19 +307,18 @@ internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private
     }
 
     /**
-     * Hands one [piece] over by itself, under [conditions], each of which holds or not, and gives those the next is under. Work
-     * that a condition would leave out does nothing anyway, so it is only looked at while programs are timed.
+     * Hands one [piece] over by itself, under [conditions], each of which holds or not, and gives those the next is under. Some
+     * work is right only where its condition holds, such as the proposals after a hard hit, so the card is waited for to tell.
      */
-    private fun launch(conditions: List<Boolean>, piece: CudaWork): List<Boolean> {
-        when (piece) {
-            is CudaWork.If -> return conditions + (watch == null || false in conditions || holds(piece.flag))
-            is CudaWork.EndIf -> return conditions.dropLast(1)
-            is CudaWork.Copy -> if (false !in conditions) {
-                calls.copy(piece.to.convert(), piece.from.convert(), piece.bytes.convert(), stream).cudaOrFail("copy")
-            }
-            is CudaWork.Run -> if (false !in conditions) watch?.invoke(piece.program) { launch(piece) } ?: launch(piece)
+    private fun launch(conditions: List<Boolean>, piece: CudaWork): List<Boolean> = when (piece) {
+        is CudaWork.If -> conditions + (false !in conditions && holds(piece.flag))
+        is CudaWork.EndIf -> conditions.dropLast(1)
+        is CudaWork.Copy -> conditions.also {
+            if (false !in it) calls.copy(piece.to.convert(), piece.from.convert(), piece.bytes.convert(), stream).cudaOrFail("copy")
         }
-        return conditions
+        is CudaWork.Run -> conditions.also {
+            if (false !in it) watch?.invoke(piece.program) { launch(piece) } ?: launch(piece)
+        }
     }
 
     private fun holds(flag: Long): Boolean {
@@ -322,7 +332,8 @@ internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private
         val counts = alloc<ULongVar>()
         counts.value = run.counts.convert()
         val parameters = allocArrayOf<COpaquePointer>(run.bindings.table, counts.ptr)
-        calls.launch(run.program.way(run.counts != 0L), x, y, z, a, b, c, 0u, stream, parameters, null).cudaOrFail("run ${run.program.label}")
+        val way = run.program.way(run.counts != 0L)
+        calls.launch(way, x, y, z, a, b, c, 0u, stream, parameters, null).cudaOrFail("run ${run.program.label}")
     }
 
     /** Has the card replay [work] if it came before. Says whether it did. */
