@@ -11,6 +11,7 @@ import com.isycat.nedo.gpu.cuda.NedoCudaDevice
 import com.isycat.nedo.gpu.cuda.NedoCudaFill
 import com.isycat.nedo.gpu.cuda.NedoCudaFree
 import com.isycat.nedo.gpu.cuda.NedoCudaFunction
+import com.isycat.nedo.gpu.cuda.NedoCudaFunctionAttribute
 import com.isycat.nedo.gpu.cuda.NedoCudaGlobal
 import com.isycat.nedo.gpu.cuda.NedoCudaInit
 import com.isycat.nedo.gpu.cuda.NedoCudaInstantiate
@@ -65,6 +66,7 @@ internal class CudaCalls(private val find: (String) -> COpaquePointer?) {
     val load: NedoCudaLoad = call("ModuleLoadData")
     val unload: NedoCudaOfOne = call("ModuleUnload")
     val function: NedoCudaFunction = call("ModuleGetFunction")
+    val functionAttribute: NedoCudaFunctionAttribute = call("FuncGetAttribute")
     val global: NedoCudaGlobal = call("ModuleGetGlobal_v2")
     val launch: NedoCudaLaunch = call("LaunchKernel")
     val allocate: NedoCudaAllocate = call("MemAlloc_v2")

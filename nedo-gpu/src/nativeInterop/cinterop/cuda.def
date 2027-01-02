@@ -16,6 +16,7 @@ typedef int (*NedoCudaOfOne)(void *it);
 typedef int (*NedoCudaMakeStream)(void **stream, unsigned flags);
 typedef int (*NedoCudaLoad)(void **module, const void *image);
 typedef int (*NedoCudaFunction)(void **function, void *module, const char *name);
+typedef int (*NedoCudaFunctionAttribute)(int *value, int attribute, void *function);
 typedef int (*NedoCudaGlobal)(uint64_t *address, size_t *bytes, void *module, const char *name);
 typedef int (*NedoCudaAllocate)(uint64_t *address, size_t bytes);
 typedef int (*NedoCudaFree)(uint64_t address);

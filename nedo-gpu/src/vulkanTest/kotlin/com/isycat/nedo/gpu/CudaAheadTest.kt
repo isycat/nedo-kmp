@@ -58,13 +58,14 @@ class CudaAheadTest {
         }
         // Programs for bodies of more parts differ in the room they have for them.
         for (parts in listOf(16, 64, MOST_PARTS)) solve(gpu, sheet(SMALL, sewn = false), SolverSettings(bodyAsPlanes = true), boxes(parts))
-        solve(gpu, sheet(LARGE, sewn = false), SolverSettings(), null)
+        // Which size of workgroup cloth gets depends on the card: see [Fused].
+        for (warps in listOf(2, 4)) solve(gpu, sheet(SMALL, sewn = false), SolverSettings(), null, FusedBy(warps))
         return gpu.programs
     }
 
-    private fun solve(gpu: Gpu, model: ClothModel, settings: SolverSettings, body: Collider?) {
+    private fun solve(gpu: Gpu, model: ClothModel, settings: SolverSettings, body: Collider?, kind: NetworkKind? = null) {
         val weights = PublishedWeights.load()
-        val network = NetworkKind.of(weights.width, gpu)
+        val network = kind ?: NetworkKind.of(weights.width, gpu)
         val motion = body?.let {
             Motion(FloatArray(2 * it.next.size) { at -> it.next[at % it.next.size].toFloat() }, doubleArrayOf(0.0, 1.0))
         }
@@ -193,8 +194,6 @@ class CudaAheadTest {
         const val SOURCES = "made-from.txt"
         const val SMALL = 4
 
-        /** Cloth of over 12,000 vertices gets larger workgroups: see [Fused]. */
-        const val LARGE = 112
         const val MOST_PARTS = 256
         const val MANY_PAIRS = 1 shl 22
     }

@@ -125,8 +125,11 @@ class GpuOptimizerTest {
     @Test
     fun theNetworkOfTheReferenceProposesNearlyTheSame(): GpuTestResult = gpuTest { gpu ->
         if (!gpu.runsFused) return@gpuTest println("this GPU is not reached through CUDA")
-        val apart = apart(gpu, Fused)
-        assertTrue(apart < 2e-2, "the proposals differ by $apart of the step scale")
+        for (kind in listOf(Fused, FusedBy(2), FusedBy(4))) {
+            val apart = apart(gpu, kind)
+            println("${Arrangement.name(kind)}: the proposals differ by $apart of the step scale")
+            assertTrue(apart < 2e-2, "with ${Arrangement.name(kind)} the proposals differ by $apart of the step scale")
+        }
     }
 
     @Test

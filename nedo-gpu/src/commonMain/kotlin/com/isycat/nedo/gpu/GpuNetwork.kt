@@ -7,6 +7,9 @@ import com.isycat.nedo.sim.OptimizerWeights
 internal interface GpuNetwork : AutoCloseable {
     /** Records one proposal of the [GpuOptimizer] it was made for. */
     fun propose(encoder: GpuEncoder)
+
+    /** How much of the GPU its largest program fills, or null where that can't be calculated: then only one network is worked at a time. */
+    val saturation: Saturation? get() = null
 }
 
 /** A way to work the network. */

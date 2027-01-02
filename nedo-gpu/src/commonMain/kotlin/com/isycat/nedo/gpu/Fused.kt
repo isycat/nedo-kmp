@@ -12,7 +12,65 @@ internal object Fused : NetworkKind {
     fun fits(width: Int, gpu: Gpu): Boolean = gpu.runsFused && gpu.halves && width == FusedWeights.WIDTH
 
     override fun network(optimizer: GpuOptimizer, weights: OptimizerWeights, graph: IntRows): GpuNetwork =
-        FusedNetwork(optimizer, FusedWeights(weights), FusedGraph(graph))
+        FusedNetwork(optimizer, FusedWeights(weights), graph, null)
+}
+
+/** As [Fused], with [warps] teams of 16 vertices to a workgroup whatever the cloth, for timings. There are programs for 2 and 4. */
+internal data class FusedBy(val warps: Int) : NetworkKind {
+    override fun network(optimizer: GpuOptimizer, weights: OptimizerWeights, graph: IntRows): GpuNetwork =
+        FusedNetwork(optimizer, FusedWeights(weights), graph, warps)
+}
+
+/**
+ * The programs of fused.h for a network whose weights lie at [places]. The two large ones come for workgroups of two sizes, and
+ * a core has room for more vertices in large ones, where one set of weights serves more of them.
+ */
+private class FusedPrograms(private val gpu: Gpu, private val places: Map<String, Int>) {
+    fun program(entry: String, warps: Int): GpuProgram {
+        val slots = SLOTS.getValue(entry)
+        val defined = mapOf(
+            "WARPS" to warps,
+            "SLOTS" to slots,
+            "LOG_REACH" to SceneValue.LOG_REACH.ordinal,
+            "MIN_LOG_SCALE" to "${GpuOptimizer.MIN_LOG_SCALE}f",
+        ) + places
+        val code = defined.entries.joinToString("", MARK) { (name, value) -> "#define $name $value\n" }
+        return gpu.program(entry, code, entry, List(slots) { Slot.WRITE })
+    }
+
+    /** That of the large program for which the fewest rows fit. The small ones end long before a limit of theirs would matter. */
+    fun saturation(warps: Int): Saturation? = (gpu as? KnownCores)?.let { known ->
+        val large = listOf("fused_encode", "fused_update").map { known.footprint(program(it, warps)) }
+        large.map { Saturation(known.cores, it, ROWS * warps) }.minBy { it.full }
+    }
+
+    /**
+     * Warps to a workgroup for cloth of [count] vertices: as many as need the fewest loads of the cores, which follows from the GPU
+     * and the programs alone. The reference changes over at 12,000 vertices on every card.
+     *
+     * Where both sizes need as many loads, large workgroups are the faster: on an RTX 4080 a proposal for 5,776 vertices took
+     * .044 ms in them and .056 in small ones, for 9,604 .046 and .061, each of them one load. Smaller cloth is still to be timed.
+     *
+     * A card of a family that was never timed is calculated alike: its driver tells the same numbers, and a wrong choice costs time
+     * but changes no result. Where nothing is known of the cores, which no driver for CUDA leaves out, all cloth gets large ones.
+     */
+    fun warps(count: Int): Int {
+        val loads = saturation(MANY)?.loads(count) ?: 1
+        return if (loads > 1 && checkNotNull(saturation(FEW)).loads(count) < loads) FEW else MANY
+    }
+
+    companion object {
+        /** Vertices that a warp works on. */
+        const val ROWS = 16
+        private const val FEW = 2
+        private const val MANY = 4
+
+        /** What tells the library in tools/cuda that a program is one of fused.h's. */
+        private const val MARK = "// fused.h\n"
+
+        /** How many buffers each program uses, with the scene. */
+        private val SLOTS = mapOf("fused_reduce" to 7, "fused_encode" to 11, "fused_update" to 10, "fused_finish" to 11)
+    }
 }
 
 /** The trained numbers in the order fused.h reads them, with what follows a normalisation multiplied in, as there. */
@@ -109,12 +167,11 @@ private class FusedWeights(private val trained: OptimizerWeights) {
 }
 
 /** Who listens to whom, as the reference lays it out: every vertex's first neighbour, then every one's second, itself left out. */
-private class FusedGraph(graph: IntRows) {
+private class FusedGraph(graph: IntRows, warps: Int) {
     val count = graph.start.size - 1
 
-    /** Warps in a workgroup, and the vertices they work on. */
-    val warps = if (count < LARGE) 2 else 4
-    val block = 16 * warps
+    /** The vertices that a workgroup of [warps] works on. */
+    val block = FusedPrograms.ROWS * warps
     val padded = groups(count, block) * block
     private val others = List(count) { v ->
         val heard = graph.items.slice(graph.start[v] until graph.start[v + 1])
@@ -125,19 +182,19 @@ private class FusedGraph(graph: IntRows) {
         IntArray(padded * maxOf(others.maxOf { it.size }, 1)) { others.getOrNull(it % padded)?.getOrNull(it / padded) ?: padded }
     val most = IntArray(padded / block) { b -> (b * block until minOf((b + 1) * block, count)).maxOf { others[it].size } }
     val inverseDegree = FloatArray(padded) { v -> others.getOrNull(v)?.let { 1f / (it.size + 1) } ?: 1f }
-
-    private companion object {
-        /** From this many vertices on the reference takes the larger workgroups. */
-        const val LARGE = 12000
-    }
 }
 
-private class FusedNetwork(private val optimizer: GpuOptimizer, private val weights: FusedWeights, private val graph: FusedGraph) :
+private class FusedNetwork(private val optimizer: GpuOptimizer, private val weights: FusedWeights, listening: IntRows, asked: Int?) :
     GpuNetwork {
     private val gpu = optimizer.make.gpu
     private val count = optimizer.count
+    private val programs = FusedPrograms(gpu, weights.places)
+    private val warps = asked ?: programs.warps(count)
+    private val graph = FusedGraph(listening, warps)
     private val memory = ArrayList<GpuBuffer>()
     private val steps = ArrayList<Triple<GpuProgram, GpuBindings, Int>>()
+
+    override val saturation: Saturation? = programs.saturation(warps)
 
     /** Vertices to a workgroup of the first program, as fused.h has it too, and how many of those there are. */
     private val rows = generateSequence(LEAST_ROWS) { 2 * it }.first { it >= groups(count, MOST_PARTS) }
@@ -157,11 +214,11 @@ private class FusedNetwork(private val optimizer: GpuOptimizer, private val weig
         with(optimizer) {
             step("fused_reduce", 4, groups(count, rows), gradient, pinnedBuffer, state, raw, stat, pool)
             step(
-                "fused_encode", graph.warps, graph.most.size,
+                "fused_encode", warps, graph.most.size,
                 raw, lastGradient, lastUpdate, pinnedBuffer, stat, tiles, numbers, states, normal, state,
             )
             step(
-                "fused_update", graph.warps, graph.most.size,
+                "fused_update", warps, graph.most.size,
                 filled(
                     "neighbours",
                     graph.neighbours,
@@ -180,14 +237,7 @@ private class FusedNetwork(private val optimizer: GpuOptimizer, private val weig
     private fun filled(label: String, numbers: IntArray) = kept(label, 4L * numbers.size).also { gpu.write(it, numbers) }
 
     private fun step(entry: String, warps: Int, groups: Int, vararg buffers: GpuBuffer) {
-        val defined = mapOf(
-            "WARPS" to warps,
-            "SLOTS" to buffers.size + 1,
-            "LOG_REACH" to SceneValue.LOG_REACH.ordinal,
-            "MIN_LOG_SCALE" to "${GpuOptimizer.MIN_LOG_SCALE}f",
-        ) + weights.places
-        val code = defined.entries.joinToString("", MARK) { (name, value) -> "#define $name $value\n" }
-        val program = gpu.program(entry, code, entry, List(buffers.size + 1) { Slot.WRITE })
+        val program = programs.program(entry, warps)
         steps += Triple(program, gpu.bindings(program, listOf(optimizer.make.scene.buffer) + buffers), groups)
     }
 
@@ -201,8 +251,6 @@ private class FusedNetwork(private val optimizer: GpuOptimizer, private val weig
     }
 
     private companion object {
-        /** What tells the library in tools/cuda that a program is one of fused.h's. */
-        const val MARK = "// fused.h\n"
         const val LEAST_ROWS = 64
         const val MOST_PARTS = 256
         const val FINISHED_ROWS = 512

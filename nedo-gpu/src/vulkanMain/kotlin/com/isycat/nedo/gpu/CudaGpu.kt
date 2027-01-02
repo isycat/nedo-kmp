@@ -44,11 +44,25 @@ internal fun cudaGpu(driver: String = cudaDriver, maker: CudaMaker = CudaAhead):
 
 internal actual fun nvidiaGpu(): Gpu? = cudaGpu()
 
-/** What CUDA says of a card. [processors] is how many it has, each of which works on several workgroups at once. */
-internal class CudaCard(val device: Int, val name: String, val memory: Long, val processors: Int) {
+/** What CUDA says of a card. */
+internal class CudaCard(val device: Int, val name: String, val memory: Long, val cores: Cores) {
     companion object {
-        private const val PROCESSORS = 16
         private const val NAME = 256
+
+        // CUdevice_attribute in NVIDIA's cuda.h.
+        private const val LANES = 10
+        private const val REGISTERS_OF_BLOCK = 12
+        private const val PROCESSORS = 16
+        private const val FAMILY = 75
+        private const val MEMBER = 76
+        private const val MOST_SHARED_OF_BLOCK = 97
+
+        /** What no driver tells, but is the same for all cards that [cudaGpu] takes: see NVIDIA's papers on Ampere, Ada and Blackwell. */
+        private const val SCHEDULERS = 4
+        private const val TEAMS = 32
+
+        /** The families, as CUDA numbers them, whose [Saturation] was compared with timings: Ada, on an RTX 4080. */
+        private val CHECKED = setOf(8 to 9)
 
         /** CUDA puts the fastest first. */
         fun first(calls: CudaCalls): CudaCard = memScoped {
@@ -57,11 +71,27 @@ internal class CudaCard(val device: Int, val name: String, val memory: Long, val
             calls.device(device.ptr, 0).cudaOrFail("find a card")
             val name = allocArray<ByteVar>(NAME)
             calls.name(name, NAME, device.value).cudaOrFail("name the card")
-            val processors = alloc<IntVar>()
-            calls.attribute(processors.ptr, PROCESSORS, device.value).cudaOrFail("count the card's processors")
             val memory = alloc<ULongVar>()
             calls.total(memory.ptr, device.value).cudaOrFail("size the card's memory")
-            CudaCard(device.value, name.toKString(), memory.value.toLong(), processors.value)
+            CudaCard(device.value, name.toKString(), memory.value.toLong(), cores(calls, device.value))
+        }
+
+        /** One workgroup may take all registers of a core, and all it can share but for what the card keeps as a cache. */
+        private fun cores(calls: CudaCalls, device: Int): Cores {
+            fun told(attribute: Int): Int = memScoped {
+                val value = alloc<IntVar>()
+                calls.attribute(value.ptr, attribute, device).cudaOrFail("say what the card's processors are like")
+                value.value
+            }
+            return Cores(
+                told(PROCESSORS),
+                SCHEDULERS,
+                told(REGISTERS_OF_BLOCK),
+                told(MOST_SHARED_OF_BLOCK),
+                TEAMS,
+                told(LANES),
+                checked = told(FAMILY) to told(MEMBER) in CHECKED,
+            )
         }
     }
 }
@@ -108,10 +138,13 @@ internal class CudaBuffer(private val gpu: CudaGpu, val address: Long, override 
  *
  * CUDA runs everything here in the order it is handed over.
  */
-internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private val maker: CudaMaker) : CudaAbilities() {
+internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private val maker: CudaMaker) :
+    CudaAbilities(),
+    KnownCores {
     override val name: String = "CUDA (${card.name})"
     override val onProcessor: Boolean = false
     override val largestBuffer: Long = card.memory / 2
+    override val cores: Cores = card.cores
 
     val context: COpaquePointer = made("use the card") { calls.retain(it, card.device) }
     val stream: COpaquePointer
@@ -240,6 +273,18 @@ internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private
         )
     }
 
+    /** The driver has made the program for this very card, so it tells better than numbers kept beside the program would. */
+    override fun footprint(program: GpuProgram): Footprint {
+        program as CudaProgram
+        enter()
+        fun told(attribute: Int): Int = memScoped {
+            val value = alloc<IntVar>()
+            calls.functionAttribute(value.ptr, attribute, program.whole).cudaOrFail("say what ${program.label} takes up")
+            value.value
+        }
+        return Footprint(told(REGISTERS), told(SHARED), program.workgroup.reduce(Int::times))
+    }
+
     /** Sets a number of a loaded program. One that it does not use is not there. */
     private fun give(module: COpaquePointer, name: String, number: Int): Unit = memScoped {
         val address = alloc<ULongVar>()
@@ -302,7 +347,7 @@ internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private
         run.program.workgroup.all { it == 1 } -> ONE
         else -> {
             val lanes = run.program.workgroup.reduce { all, axis -> all * axis }
-            listOf(card.processors * (LANES_AT_ONCE / lanes).coerceIn(1, GROUPS_AT_ONCE), 1, 1)
+            listOf(card.cores.count * (LANES_AT_ONCE / lanes).coerceIn(1, GROUPS_AT_ONCE), 1, 1)
         }
     }
 
@@ -419,6 +464,10 @@ internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private
         private const val COUNTS = 12L
         private const val NOT_READY = 600
         private const val NOT_FOUND = 500
+
+        // CUfunction_attribute in NVIDIA's cuda.h.
+        private const val SHARED = 1
+        private const val REGISTERS = 4
 
         /** An event that no time is taken by, which costs less. */
         private const val UNTIMED = 2u

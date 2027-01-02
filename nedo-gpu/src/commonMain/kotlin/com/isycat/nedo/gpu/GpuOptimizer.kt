@@ -55,6 +55,9 @@ internal class GpuOptimizer(
     val lastGradient: GpuBuffer = gpu.buffer("last gradient", 12L * count)
     private val network: GpuNetwork
 
+    /** See [GpuNetwork.saturation]. */
+    val saturation: Saturation? get() = network.saturation
+
     /** Whether a proposal also says where every vertex is wanted, which it does for a solver where the network ends in a pass that can. */
     var aims: Boolean = false
         internal set
