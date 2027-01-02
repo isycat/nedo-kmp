@@ -381,10 +381,13 @@ internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private
         calls.launch(way, x, y, z, a, b, c, 0u, stream, parameters, null).cudaOrFail("run ${run.program.label}")
     }
 
-    /** Has the card replay [work] if it came before. Says whether it did. */
+    /**
+     * Has the card replay [work] if it came before, or if it is long: making a graph of it then takes less time than launching its
+     * pieces one by one. Says whether it did.
+     */
     private fun replay(work: List<CudaWork>): Boolean {
         val known = graphs.indexOfFirst { it.work == work }
-        if (known < 0 && !seen.remove(work)) {
+        if (known < 0 && work.size < LONG && !seen.remove(work)) {
             seen.addFirst(work)
             if (seen.size > REMEMBERED) seen.removeLast()
             return false
@@ -474,6 +477,9 @@ internal class CudaGpu(val calls: CudaCalls, private val card: CudaCard, private
 
         /** How much work is remembered to see whether it comes again, and how much of it as graphs. */
         private const val REMEMBERED = 8
+
+        /** From how many pieces on work is made a graph of the first time it comes. Time steps have hundreds each. */
+        private const val LONG = 200
 
         /** How much memory for reads is kept, in pieces. */
         private const val SPARE = 8
