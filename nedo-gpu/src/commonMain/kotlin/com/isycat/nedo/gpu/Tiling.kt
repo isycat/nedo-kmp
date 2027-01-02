@@ -139,10 +139,10 @@ internal data class Together(override val tile: Int, val cores: MatrixCores) : T
          * fewest weights, as the NeDO reference does with 64 vertices. On an NVIDIA L4 sums
          * in 32 bits were as good as free.
          */
-        fun all(width: Int, gpu: Gpu): List<Together> = if (!gpu.halves) {
+        fun all(width: Int, gpu: Gpu): List<Together> = if (!gpu.halves || gpu.team != MatrixCores.LANES) {
             emptyList()
         } else {
-            listOf(64, 32, MatrixCores.SIDE).filter { it == MatrixCores.SIDE || gpu.team == MatrixCores.LANES }.flatMap { tile ->
+            listOf(64, 32, MatrixCores.SIDE).flatMap { tile ->
                 gpu.matrixCores.sortedDescending().map { Together(tile, CooperativeMatrices(it, tile)) }
             }.filter { it.fits(width, gpu) }
         }

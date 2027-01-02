@@ -26,8 +26,19 @@ internal class VulkanProgram(
     val slots: List<Slot>,
 ) : GpuProgram
 
-/** Makes a device's programs, and the sets of buffers they run on. */
-internal class VulkanPrograms(private val device: VkDevice, private val calls: DeviceCalls) {
+/**
+ * Makes a device's programs, and the sets of buffers they run on.
+ *
+ * @param pins whether a program has to say how large its subgroups are. Those of WGSL that use them want [team] invocations.
+ * @param words gives the programs made ahead of time.
+ */
+internal class VulkanPrograms(
+    private val device: VkDevice,
+    private val calls: DeviceCalls,
+    private val pins: Boolean,
+    private val team: Int,
+    private val words: (Ahead) -> IntArray,
+) {
     fun compile(label: String, code: String, entry: String, slots: List<Slot>): VulkanProgram = memScoped {
         val parts = allocArray<VkDescriptorSetLayoutBinding>(slots.size)
         slots.forEachIndexed { index, slot ->
@@ -49,7 +60,7 @@ internal class VulkanPrograms(private val device: VkDevice, private val calls: D
         val layout = alloc<VkPipelineLayoutVar>()
         calls.createLayout(device, layoutInfo.ptr, null, layout.ptr).orFail("lay out $label")
         val ahead = Ahead.of(code)
-        val shader = shader(label, ahead?.words() ?: spirv(label, code))
+        val shader = shader(label, ahead?.let(words) ?: spirv(label, code))
         val info = alloc<VkComputePipelineCreateInfo>()
         info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO
         info.layout = layout.value
@@ -57,6 +68,14 @@ internal class VulkanPrograms(private val device: VkDevice, private val calls: D
         info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT
         info.stage.module = shader
         info.stage.pName = (if (ahead == null) entry else "main").cstr.ptr
+        val lanes = ahead?.products?.lanes ?: team.takeIf { "subgroup_invocation_id" in code || "coop_mat" in code }
+        if (pins && lanes != null) {
+            val size = alloc<VkPipelineShaderStageRequiredSubgroupSizeCreateInfo>()
+            size.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO
+            size.requiredSubgroupSize = lanes.convert()
+            info.stage.pNext = size.ptr
+            info.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT
+        }
         val pipeline = alloc<VkPipelineVar>()
         calls.createPipelines(device, null, 1u, info.ptr, null, pipeline.ptr).orFail("compile $label")
         calls.destroyShader(device, shader, null)

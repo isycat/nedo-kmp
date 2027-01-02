@@ -1,13 +1,12 @@
-//! Runs the solver's WGSL programs through CUDA, or, where there is no card, runs the same translated programs on the
-//! processor. The tests load this library and call the functions below; every pointer they get goes back to one of them.
+//! Makes the solver's WGSL programs into CUDA's, and runs the same translated programs on the processor where there is no
+//! card. The tests load this library and call the functions below; every pointer they get goes back to one of them.
 
-mod card;
-mod graph;
+mod compiler;
 mod processor;
 mod translate;
 
 use std::collections::hash_map::DefaultHasher;
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, CStr, CString};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -58,7 +57,6 @@ trait Runner {
 pub struct Read {
     data: *mut u8,
     bytes: usize,
-    event: *mut c_void,
 }
 
 pub struct Device {
@@ -96,23 +94,59 @@ unsafe fn text<'a>(text: *const c_char) -> &'a str {
     CStr::from_ptr(text).to_str().unwrap_or("")
 }
 
-/// Opens the card, or with [on_processor] the processor, keeping compiled programs in the directory [kept]. Null where
-/// it cannot, with the reason printed.
+/// Opens the processor, keeping compiled programs in the directory [kept]. Null where it cannot, with the reason printed.
 ///
 /// # Safety
 /// [kept] is a C string.
 #[no_mangle]
-pub unsafe extern "C" fn nedo_cuda_open(kept: *const c_char, on_processor: bool) -> *mut Device {
-    let kept = Kept(PathBuf::from(text(kept)));
-    let runner: Result<Box<dyn Runner>, String> = if on_processor {
-        processor::Processor::open(kept).map(|r| Box::new(r) as _)
-    } else {
-        card::Card::open(kept).map(|r| Box::new(r) as _)
-    };
-    match runner {
-        Ok(runner) => Box::into_raw(Box::new(Device { runner, error: None })),
+pub unsafe extern "C" fn nedo_cuda_open(kept: *const c_char) -> *mut Device {
+    match processor::Processor::open(Kept(PathBuf::from(text(kept)))) {
+        Ok(runner) => Box::into_raw(Box::new(Device { runner: Box::new(runner), error: None })),
         Err(error) => {
             eprintln!("CUDA: {error}");
+            null_mut()
+        }
+    }
+}
+
+/// What a request for the kernel that decides about a part of a graph has as its code.
+const CONDITION_MARK: &str = "// condition";
+
+/// A program for a card, in NVIDIA's assembly as a C string, for [nedo_cuda_free_text] afterwards: the one at [entry] of the
+/// WGSL in [code], or one of fused.h's, or the kernel that decides about a part of a graph. [about] gets its workgroup's size and
+/// then 1 if it has the way in for counted work. Null where it cannot be made, with the reason printed.
+///
+/// # Safety
+/// The texts are C strings and [about] has room for four numbers.
+#[no_mangle]
+pub unsafe extern "C" fn nedo_cuda_assembly(
+    kept: *const c_char,
+    code: *const c_char,
+    entry: *const c_char,
+    about: *mut u32,
+) -> *mut c_char {
+    let (code, entry) = (text(code), text(entry));
+    let made = (|| {
+        let program = if code == CONDITION_MARK {
+            translate::Translated { code: compiler::CONDITION.into(), workgroup: [1; 3], counted: false }
+        } else {
+            translate::translate(code, entry)?
+        };
+        let compiler = compiler::Compiler::open()?;
+        let file = Kept(PathBuf::from(text(kept))).file(&compiler.how(), &program.code, |file| {
+            std::fs::write(file, compiler.compile(&program.code)?).map_err(|e| e.to_string())
+        })?;
+        let assembly = CString::from_vec_with_nul(std::fs::read(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        Ok::<_, String>((program, assembly))
+    })();
+    match made {
+        Ok((program, assembly)) => {
+            about.copy_from(program.workgroup.as_ptr(), 3);
+            about.add(3).write(program.counted as u32);
+            assembly.into_raw()
+        }
+        Err(error) => {
+            eprintln!("CUDA: {entry}: {error}");
             null_mut()
         }
     }

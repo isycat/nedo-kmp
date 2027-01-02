@@ -78,16 +78,22 @@ val shaderSources by tasks.registering {
     }
 }
 
-/** The programs made ahead of time, which tools/spirv describes, as Kotlin objects: EncodeSpirv and UpdateSpirv. */
-val spirvSources = listOf("encode", "update").map { program ->
-    val name = program.replaceFirstChar(Char::uppercase) + "Spirv"
+/** The programs made ahead of time, which tools/spirv describes, as Kotlin objects: EncodeSpirv, UpdatePlain16Spirv and so on. */
+fun spirvSources(folder: String, vararg ways: String) = ways.flatMap { way -> listOf("encode$way", "update$way") }.map { program ->
+    val name = program.split('_').joinToString("") { it.replaceFirstChar(Char::uppercase) } + "Spirv"
     tasks.register<EmbedFile>("embed$name") {
-        file = layout.projectDirectory.file("src/nativeMain/spirv/$program.spv")
+        file = layout.projectDirectory.file("$folder/$program.spv")
         packageName = "com.isycat.nedo.gpu"
         objectName = name
-        origin = "src/nativeMain/spirv/$program.spv"
+        origin = "$folder/$program.spv"
         output = layout.buildDirectory.dir("generated/spirv/$program")
     }
+}
+
+val cudaPrograms by tasks.registering(PackCudaPrograms::class) {
+    description = "Packs the programs made ahead of time for CUDA, which tools/cuda describes, into a Kotlin object."
+    programs = layout.projectDirectory.dir("src/vulkanMain/cuda")
+    output = layout.buildDirectory.dir("generated/cuda")
 }
 
 /** The graphics API each native target computes with, and the Rust target its library is built for. */
@@ -126,6 +132,7 @@ kotlin {
                 includeDirs(vulkanDir.map { it.dir("include") })
                 tasks.named(interopProcessingTaskName) { dependsOn(vulkanHeaders) }
             }
+            compilations.getByName("main").cinterops.create("cuda") { definitionFile.set(interop.file("cuda.def")) }
         }
         val gpu = nativeGpu(konanTarget)
         val name = name.replaceFirstChar(Char::uppercase)
@@ -173,7 +180,11 @@ kotlin {
             kotlin.srcDir(shaderSources)
             dependencies { api(project(":nedo-sim")) }
         }
-        nativeMain { spirvSources.forEach { kotlin.srcDir(it) } }
+        nativeMain { spirvSources("src/nativeMain/spirv", "_any_maker", "_plain_16", "_plain_8").forEach { kotlin.srcDir(it) } }
+        named { it == "vulkanMain" }.configureEach { kotlin.srcDir(cudaPrograms) }
+        // The library has no use for what only NVIDIA's cards can do through Vulkan, since it uses them through CUDA.
+        val proof = spirvSources("src/vulkanTest/spirv", "")
+        named { it == "vulkanTest" }.configureEach { proof.forEach { kotlin.srcDir(it) } }
         commonTest { dependencies { implementation(project(":nedo-weights")) } }
         named { !it.startsWith("common") && !it.startsWith("wasm") }.configureEach {
             languageSettings.optIn("kotlinx.cinterop.ExperimentalForeignApi")

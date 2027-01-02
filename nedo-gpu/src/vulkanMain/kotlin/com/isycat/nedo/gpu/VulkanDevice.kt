@@ -17,18 +17,23 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
 
-internal actual fun directGpu(onProcessor: Boolean): Gpu? {
+internal actual fun directGpu(onProcessor: Boolean): Gpu? = vulkanGpu(onProcessor)
+
+/**
+ * As [directGpu]. With [proof], which gives their words, it can also run the programs for [Products.NVIDIA]. Only tests ask for that.
+ */
+internal fun vulkanGpu(onProcessor: Boolean, proof: ((Ahead) -> IntArray)? = null): Gpu? {
     val entry: PFN_vkGetInstanceProcAddr = vulkanEntry()?.reinterpret() ?: return null
-    return instance(entry)?.let { best(InstanceCalls { name -> memScoped { entry(it, name.cstr.ptr) } }, it, onProcessor) }
+    return instance(entry)?.let { best(InstanceCalls { name -> memScoped { entry(it, name.cstr.ptr) } }, it, onProcessor, proof) }
 }
 
 /** The likeliest to be fast of an instance's devices, opened, or null, and the instance closed, where there is none. */
-private fun best(calls: InstanceCalls, instance: VkInstance, onProcessor: Boolean): Gpu? {
+private fun best(calls: InstanceCalls, instance: VkInstance, onProcessor: Boolean, proof: ((Ahead) -> IntArray)?): Gpu? {
     val order = listOf(VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU)
-    val best = devices(calls, instance).mapNotNull { Candidate.of(calls, it) }.filter { !onProcessor || it.card.onProcessor }
+    val best = devices(calls, instance).mapNotNull { Candidate.of(calls, it, proof != null) }.filter { !onProcessor || it.card.onProcessor }
         .minByOrNull { candidate -> order.indexOf(candidate.type).let { if (it < 0) order.size else it } }
     if (best == null) calls.destroyInstance(instance, null)
-    return best?.open { calls.destroyInstance(instance, null) }
+    return best?.open(proof ?: Ahead::words) { calls.destroyInstance(instance, null) }
 }
 
 private const val VERSION = 0x402000u
@@ -65,6 +70,8 @@ private class Wishes(scope: MemScope) {
     val sums = scope.alloc<VkPhysicalDeviceShaderAtomicFloatFeaturesEXT>()
     val conditions = scope.alloc<VkPhysicalDeviceConditionalRenderingFeaturesEXT>()
     val products = scope.alloc<VkPhysicalDeviceCooperativeMatrix2FeaturesNV>()
+    val anyMaker = scope.alloc<VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT>()
+    val sizes = scope.alloc<VkPhysicalDeviceSubgroupSizeControlFeatures>()
 
     init {
         all.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
@@ -74,6 +81,8 @@ private class Wishes(scope: MemScope) {
         sums.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT
         conditions.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT
         products.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV
+        anyMaker.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_MAINTENANCE_1_FEATURES_EXT
+        sizes.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES
         all.pNext = eleven.ptr
         eleven.pNext = twelve.ptr
     }
@@ -96,11 +105,32 @@ private class Wishes(scope: MemScope) {
         twelve.pNext = products.ptr
     }
 
+    /** As [withProducts], in the extension that any maker's device can have. */
+    fun withProductsOfAnyMaker() {
+        anyMaker.pNext = twelve.pNext
+        twelve.pNext = anyMaker.ptr
+    }
+
+    /** Asks for programs that say how large their subgroups are, which only a device that has the extension for it knows of. */
+    fun withSizes() {
+        sizes.pNext = twelve.pNext
+        twelve.pNext = sizes.ptr
+    }
+
+    val pins get() = sizes.subgroupSizeControl == TRUE && sizes.computeFullSubgroups == TRUE
+
+    /** Whether [Products.ANY_MAKER] has all it needs besides matrices. */
+    val keepsProductsOfAnyMaker get() = listOf(
+        anyMaker.cooperativeMatrixReductions,
+        anyMaker.cooperativeMatrixConversions,
+        anyMaker.cooperativeMatrixPerElementOperations,
+    ).all { it == TRUE }
+
     /**
-     * See [Gpu.keepsProducts]. The programs take blocks of 16 by 16, added up in 32 bits, which a device has among its
+     * Whether [Products.NVIDIA] has all it needs. The programs take blocks of 16 by 16, added up in 32 bits, which a device has among its
      * [cores] or cuts up by itself.
      */
-    fun keepsProducts(cores: Set<Int>) = multiplies &&
+    fun keepsProductsOfNvidia(cores: Set<Int>) = multiplies &&
         (SUMS_MADE in cores || products.cooperativeMatrixFlexibleDimensions == TRUE) &&
         listOf(
             products.cooperativeMatrixReductions,
@@ -133,7 +163,7 @@ private class Candidate(
     /** Whether it can leave recorded work out as a whole. */
     private val leavesOut: Boolean,
 ) {
-    fun open(closeInstance: () -> Unit): Gpu = memScoped {
+    fun open(words: (Ahead) -> IntArray, closeInstance: () -> Unit): Gpu = memScoped {
         val queue = alloc<VkDeviceQueueCreateInfo>()
         queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
         queue.queueFamilyIndex = family
@@ -148,17 +178,29 @@ private class Candidate(
             wishes.eleven.uniformAndStorageBuffer16BitAccess = TRUE
         }
         val info = alloc<VkDeviceCreateInfo>()
-        if (card.matrixCores.isNotEmpty() || card.keepsProducts) {
+        val multiplies = card.matrixCores.isNotEmpty() || card.multiplies.isNotEmpty()
+        if (multiplies) {
             wishes.twelve.vulkanMemoryModel = TRUE
             wishes.matrices.cooperativeMatrix = TRUE
             wishes.twelve.pNext = wishes.matrices.ptr
         }
-        if (card.keepsProducts) {
+        if (Products.NVIDIA in card.multiplies) {
             wishes.products.cooperativeMatrixReductions = TRUE
             wishes.products.cooperativeMatrixConversions = TRUE
             wishes.products.cooperativeMatrixPerElementOperations = TRUE
             wishes.products.cooperativeMatrixFlexibleDimensions = if (card.matrixCores.isEmpty()) TRUE else VK_FALSE
             wishes.withProducts()
+        }
+        if (Products.ANY_MAKER in card.multiplies) {
+            wishes.anyMaker.cooperativeMatrixReductions = TRUE
+            wishes.anyMaker.cooperativeMatrixConversions = TRUE
+            wishes.anyMaker.cooperativeMatrixPerElementOperations = TRUE
+            wishes.withProductsOfAnyMaker()
+        }
+        if (card.pins) {
+            wishes.sizes.subgroupSizeControl = TRUE
+            wishes.sizes.computeFullSubgroups = TRUE
+            wishes.withSizes()
         }
         if (card.addsFloats) {
             wishes.sums.shaderBufferFloat32Atomics = TRUE
@@ -170,8 +212,10 @@ private class Candidate(
             wishes.withConditions()
         }
         val used = listOfNotNull(
-            MATRICES.takeIf { card.matrixCores.isNotEmpty() || card.keepsProducts },
-            PRODUCTS.takeIf { card.keepsProducts },
+            MATRICES.takeIf { multiplies },
+            PRODUCTS.takeIf { Products.NVIDIA in card.multiplies },
+            ANY_MAKER.takeIf { Products.ANY_MAKER in card.multiplies },
+            SIZES.takeIf { card.pins },
             SUMS.takeIf { card.addsFloats },
             CONDITIONS.takeIf { leavesOut },
         )
@@ -185,7 +229,7 @@ private class Candidate(
         calls.createDevice(device, info.ptr, null, made.ptr).orFail("open ${card.name}")
         val opened = made.value!!
         val deviceCalls = DeviceCalls { name -> memScoped { calls.deviceCall(opened, name.cstr.ptr) } }
-        VulkanGpu(opened, deviceCalls, VulkanWork(opened, deviceCalls, family, memoryKinds()), card, tick, closeInstance)
+        VulkanGpu(opened, deviceCalls, VulkanWork(opened, deviceCalls, family, memoryKinds()), card, tick, words, closeInstance)
     }
 
     private fun MemScope.memoryKinds(): List<UInt> {
@@ -197,6 +241,7 @@ private class Candidate(
     companion object {
         private const val MATRICES = "VK_KHR_cooperative_matrix"
         private const val PRODUCTS = "VK_NV_cooperative_matrix2"
+        private const val ANY_MAKER = "VK_EXT_cooperative_matrix_maintenance1"
         private const val SIZES = "VK_EXT_subgroup_size_control"
         private val TEAMWORK = VK_SUBGROUP_FEATURE_BASIC_BIT or VK_SUBGROUP_FEATURE_BALLOT_BIT or
             VK_SUBGROUP_FEATURE_ARITHMETIC_BIT or VK_SUBGROUP_FEATURE_SHUFFLE_BIT
@@ -206,8 +251,8 @@ private class Candidate(
         private const val MANY_BUFFERS = 64u
         private const val CONDITIONS = "VK_EXT_conditional_rendering"
 
-        /** [device] if the library can use it: Vulkan 1.2, and workgroups as large as WebGPU's. */
-        fun of(calls: InstanceCalls, device: VkPhysicalDevice): Candidate? = memScoped {
+        /** [device] if the library can use it: Vulkan 1.2, and workgroups as large as WebGPU's. See [vulkanGpu] for [proof]. */
+        fun of(calls: InstanceCalls, device: VkPhysicalDevice, proof: Boolean): Candidate? = memScoped {
             val three = alloc<VkPhysicalDeviceMaintenance3Properties>()
             three.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES
             val properties = alloc<VkPhysicalDeviceProperties2>()
@@ -224,34 +269,53 @@ private class Candidate(
             val family = family(calls, device)
             val lanes = minOf(limits.maxComputeWorkGroupInvocations, limits.maxComputeWorkGroupSize[0])
             if (properties.properties.apiVersion < VERSION || lanes < LANES || family == null) return null
-            val wishes = wishes(calls, device)
+            val wishes = wishes(calls, device, proof)
             val type = properties.properties.deviceType
-            val cores = if (wishes.multiplies) matrixCores(calls, device) else emptySet()
+            val matrices = if (wishes.multiplies) matrices(calls, device) else emptyMap()
+            val cores = matrices[MatrixCores.SIDE].orEmpty()
             val ahead = properties.properties.apiVersion >= VERSION_AHEAD && teams.canWork()
+            val least = sizes.minSubgroupSize.toInt()
+            val most = sizes.maxSubgroupSize.toInt()
+            val pins = least < most && wishes.pins && sizes.requiredSubgroupSizeStages and VK_SHADER_STAGE_COMPUTE_BIT != 0u
+            val keeps = ahead && wishes.keepsProductsOfNvidia(cores)
+            val multiplies = Products.entries.filter { products ->
+                // Flexible dimensions mean that the device cuts larger matrices up by itself.
+                val cuts = keeps && wishes.products.cooperativeMatrixFlexibleDimensions == TRUE
+                val has = cuts || matrices[if (products == Products.PLAIN_8) 8 else MatrixCores.SIDE].orEmpty().size == KINDS_OF_SUMS
+                val lanesFit = if (pins) products.lanes in least..most else least == most && most in 1..products.lanes
+                ahead && has && lanesFit && limits.maxComputeSharedMemorySize.toInt() >= MatrixPrograms.SHARED && when (products) {
+                    Products.NVIDIA -> keeps
+                    Products.ANY_MAKER -> wishes.keepsProductsOfAnyMaker
+                    else -> true
+                }
+            }.toSet()
             val card = Card(
                 "Vulkan, directly (${properties.properties.deviceName.toKString()})",
                 type == VK_PHYSICAL_DEVICE_TYPE_CPU,
                 wishes.halves,
                 cores,
                 wishes.addsFloats,
-                if (teams.canWork()) teamOf(sizes.minSubgroupSize.toInt(), sizes.maxSubgroupSize.toInt()) else 0,
-                ahead && wishes.keepsProducts(cores),
+                if (teams.canWork()) teamOf(least, most, pins) else 0,
                 Room(
                     minOf(limits.maxStorageBufferRange.toULong(), three.maxMemoryAllocationSize, Long.MAX_VALUE.toULong()).toLong(),
                     limits.maxComputeSharedMemorySize.toInt(),
                     minOf(limits.maxPerStageDescriptorStorageBuffers, limits.maxDescriptorSetStorageBuffers, MANY_BUFFERS).toInt(),
                 ),
+                multiplies,
+                pins,
             )
             Candidate(calls, device, family, type, card, limits.timestampPeriod, wishes.conditions.conditionalRendering == TRUE)
         }
 
         /** What [device] can do of all the library has a use for. */
-        private fun MemScope.wishes(calls: InstanceCalls, device: VkPhysicalDevice): Wishes {
+        private fun MemScope.wishes(calls: InstanceCalls, device: VkPhysicalDevice, proof: Boolean): Wishes {
             val wishes = Wishes(this)
             val extensions = extensions(calls, device)
             if (SUMS in extensions) wishes.withSums()
             if (CONDITIONS in extensions) wishes.withConditions()
-            if (PRODUCTS in extensions) wishes.withProducts()
+            if (proof && PRODUCTS in extensions) wishes.withProducts()
+            if (ANY_MAKER in extensions) wishes.withProductsOfAnyMaker()
+            if (SIZES in extensions) wishes.withSizes()
             calls.features(device, wishes.all.ptr)
             return wishes
         }
@@ -268,25 +332,28 @@ private class Candidate(
         private fun VkPhysicalDeviceSubgroupProperties.canWork(): Boolean =
             supportedStages and VK_SHADER_STAGE_COMPUTE_BIT != 0u && supportedOperations and TEAMWORK == TEAMWORK
 
-        /** See [Gpu.matrixCores]. */
-        private fun MemScope.matrixCores(calls: InstanceCalls, device: VkPhysicalDevice): Set<Int> {
-            val ask = calls.matrices?.takeIf { MATRICES in extensions(calls, device) } ?: return emptySet()
+        /**
+         * How many vertices the device's matrices of 16-bit floats can have, 16 numbers each, and for each how many bits their
+         * sums can have: see [Gpu.matrixCores].
+         */
+        private fun MemScope.matrices(calls: InstanceCalls, device: VkPhysicalDevice): Map<Int, Set<Int>> {
+            val ask = calls.matrices?.takeIf { MATRICES in extensions(calls, device) } ?: return emptyMap()
             val count = alloc<UIntVar>()
             ask(device, count.ptr, null)
             val all = allocArray<VkCooperativeMatrixPropertiesKHR>(maxOf(count.value.toInt(), 1))
             for (i in 0 until count.value.toInt()) all[i].sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR
             ask(device, count.ptr, all)
-            return (0 until count.value.toInt()).map { all[it] }.filter { it.isSquare() && it.isOfHalves() }.mapNotNull {
+            return (0 until count.value.toInt()).map { all[it] }.filter { it.isForStates() && it.isOfHalves() }.mapNotNull {
                 when (it.ResultType) {
-                    VK_COMPONENT_TYPE_FLOAT16_KHR -> 16
-                    VK_COMPONENT_TYPE_FLOAT32_KHR -> 32
+                    VK_COMPONENT_TYPE_FLOAT16_KHR -> it.MSize.toInt() to 16
+                    VK_COMPONENT_TYPE_FLOAT32_KHR -> it.MSize.toInt() to 32
                     else -> null
                 }
-            }.toSet()
+            }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
         }
 
-        private fun VkCooperativeMatrixPropertiesKHR.isSquare() =
-            listOf(MSize, NSize, KSize).all { it.toInt() == MatrixCores.SIDE } && scope == VK_SCOPE_SUBGROUP_KHR
+        private fun VkCooperativeMatrixPropertiesKHR.isForStates() =
+            listOf(NSize, KSize).all { it.toInt() == MatrixCores.SIDE } && scope == VK_SCOPE_SUBGROUP_KHR
 
         private fun VkCooperativeMatrixPropertiesKHR.isOfHalves() =
             AType == VK_COMPONENT_TYPE_FLOAT16_KHR && BType == VK_COMPONENT_TYPE_FLOAT16_KHR && CType == ResultType
@@ -298,6 +365,9 @@ private class Candidate(
             calls.extensions(device, null, count.ptr, all)
             return List(count.value.toInt()) { all[it].extensionName.toKString() }
         }
+
+        /** Sums of 16 and of 32 bits. */
+        private const val KINDS_OF_SUMS = 2
 
         /** Invocations in the largest workgroups of the library's programs. */
         private const val LANES = 256u

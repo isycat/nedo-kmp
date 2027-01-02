@@ -196,7 +196,7 @@ public class GpuSolver internal constructor(
         make.pass(told + Shaders.CARRY, it, solved, "rwwwr", wanted, reference, candidate, carried, inertial)
     }
     private val shallow = body?.takeIf { settings.bodyAsPlanes }?.let {
-        val told = "const PARTS: u32 = ${it.parts}u;\nconst HIT: f32 = $HIT;\nconst STRIKE: f32 = $STRIKE;\n$HIT_NOTED"
+        val told = partsNamed(it.parts) + "const HIT: f32 = $HIT;\nconst STRIKE: f32 = $STRIKE;\n$HIT_NOTED"
         make.pass(told + Shaders.SHALLOW, "shallow", count, "rrrww", this.positions, it.planes, optimizer.pinnedBuffer, wanted, control)
     }
 

@@ -15,14 +15,18 @@ import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.value
 
-/** Calls [done] before it returns. Null if there is no Vulkan or Metal to compute with. */
+/**
+ * Calls [done] before it returns. An NVIDIA card from the RTX 30 series on is used through CUDA, which is the fastest there and needs nothing but its driver,
+ * unless the driver is too old for it. Null if there is no Vulkan or Metal to compute with either.
+ */
 public actual fun openGpu(onProcessor: Boolean, onError: (String) -> Unit, done: (Gpu?) -> Unit): Unit =
-    done(nativeGpu(onProcessor, onError))
+    done((if (onProcessor) null else nvidiaGpu()) ?: wgpuGpu(onProcessor, onError))
 
 /** Some GPUs allow more buffers at once than an `Int` holds, and no program uses as many as this. */
 private const val MANY_BUFFERS = 64u
 
-private fun nativeGpu(onProcessor: Boolean, onError: (String) -> Unit): Gpu? = memScoped {
+/** The GPU, or with [onProcessor] the processor's stand-in for one, through Vulkan or Metal as wgpu uses them. */
+internal fun wgpuGpu(onProcessor: Boolean, onError: (String) -> Unit): Gpu? = memScoped {
     val options = alloc<WGPUInstanceExtras>()
     options.chain.sType = WGPUSType_InstanceExtras.convert()
     options.backends = WGPUInstanceBackend_Vulkan or WGPUInstanceBackend_Metal
@@ -49,10 +53,9 @@ private fun nativeGpu(onProcessor: Boolean, onError: (String) -> Unit): Gpu? = m
     val shared = limits.maxComputeWorkgroupStorageSize.toInt()
     val adds = nedo_wgpuAdapterHasFeature(adapter, WGPUNativeFeature_ShaderFloat32Atomic) != 0u
     val team = nedo_wgpuAdapterTeam(adapter).toInt()
-    val keeps = nedo_wgpuAdapterKeepsProducts(adapter) != 0u
     val atOnce = limits.maxStorageBuffersPerShaderStage.coerceAtMost(MANY_BUFFERS).toInt()
-    val card = Card(name, processor, halves, cores, adds, teamOf(team, team), keeps, Room(largest, shared, atOnce))
-    NativeGpu(instance, adapter, device(adapter, cores.isNotEmpty() || keeps, onError), card)
+    val card = Card(name, processor, halves, cores, adds, teamOf(team, team), Room(largest, shared, atOnce))
+    NativeGpu(instance, adapter, device(adapter, cores.isNotEmpty(), onError), card)
 }
 
 private fun adapter(instance: WGPUInstance, onProcessor: Boolean): WGPUAdapter? = memScoped {

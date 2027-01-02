@@ -139,6 +139,11 @@ impl<'a> Writer<'a> {
         let used = self.info.get_entry_point(index);
         let globals: Vec<_> = self.module.global_variables.iter().filter(|(h, _)| !used[*h].is_empty()).collect();
 
+        // Numbers the program gets when it is loaded.
+        for (handle, _) in self.module.overrides.iter() {
+            let name = self.given(handle)?;
+            writeln!(self.out, "#ifdef __CUDACC__\n__constant__ u32 {name};\n#else\nextern \"C\" {{ volatile u32 {name}; }}\n#endif").unwrap();
+        }
         let mut context = String::from("struct Context {\n");
         for &(handle, variable) in &globals {
             let name = self.global(handle);
@@ -167,6 +172,10 @@ impl<'a> Writer<'a> {
         }
         self.function("invocation", &entry.function, used)?;
         self.launch(entry, &globals)
+    }
+
+    fn given(&self, handle: Handle<naga::Override>) -> Result<String> {
+        self.module.overrides[handle].name.clone().ok_or_else(|| "a number the program is given has no name".into())
     }
 
     /// What fills a context from a program's buffers, and the ways into the program.
@@ -556,6 +565,7 @@ impl<'a> Writer<'a> {
         Ok(match *expression {
             Expression::Literal(literal) => number(literal)?,
             Expression::Constant(constant) => self.constant(self.module.constants[constant].init)?,
+            Expression::Override(given) => self.given(given)?,
             Expression::ZeroValue(ty) => format!("{}{{}}", self.ty(ty)?),
             Expression::Compose { ty, ref components } => self.compose(ty, components, of, inner)?,
             Expression::Access { base, index } => format!("at({}, {})", of(base)?, of(index)?),

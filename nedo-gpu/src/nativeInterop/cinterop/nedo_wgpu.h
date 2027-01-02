@@ -11,10 +11,6 @@ uint32_t wgpuAdapterMatrixCores(WGPUAdapter adapter);
 // directly, or 0.
 uint32_t wgpuAdapterTeam(WGPUAdapter adapter);
 
-// Added likewise: whether the library's programs made ahead of time run on the adapter. A device made with cooperative
-// matrices can then take them.
-WGPUBool wgpuAdapterKeepsProducts(WGPUAdapter adapter);
-
 // Added likewise, where wgpu has Vulkan: turns WGSL into SPIR-V, and gives `take` its words, or none and what is wrong
 // with the program.
 void wgpuSpirv(

@@ -40,10 +40,16 @@ public interface Gpu : AutoCloseable {
     public val matrixCores: Set<Int> get() = emptySet()
 
     /**
-     * Whether programs can work on what matrix cores make while it is in registers, and hand it back to them, as
-     * VK_NV_cooperative_matrix2 has it. Then [program] knows those made ahead of time: see [Ahead].
+     * The ways in which programs can work on what matrix cores make, most of them while it is in registers. [program] then knows
+     * those made ahead of time for them: see [Ahead].
      */
-    public val keepsProducts: Boolean get() = false
+    public val multiplies: Set<Products> get() = emptySet()
+
+    /**
+     * Whether [program] knows the network's programs written for CUDA, which use an NVIDIA card's matrix cores as the NeDO
+     * reference does: see [Fused].
+     */
+    public val runsFused: Boolean get() = false
 
     /**
      * Whether programs can multiply and add up four pairs of 8-bit whole numbers at a time, with WGSL's `dot4I8Packed`. How
@@ -90,7 +96,7 @@ public interface Gpu : AutoCloseable {
     /**
      * A compute program: the entry point [entry] of the WGSL in [code]. [slots] says how it uses each buffer of its
      * group 0, in the order of their binding numbers. The same code, entry and slots give the same program again, and
-     * a program lives until the device is closed. Where [keepsProducts], [code] may also name one of [Ahead].
+     * a program lives until the device is closed. Where it [multiplies], [code] may also name one of [Ahead].
      */
     public fun program(label: String, code: String, entry: String, slots: List<Slot>): GpuProgram
 
@@ -116,8 +122,18 @@ public interface Gpu : AutoCloseable {
     public fun poll(wait: Boolean = false)
 }
 
-/** The size of a team as [Gpu.team] has it, for subgroups of [least] to [most] invocations. */
-internal fun teamOf(least: Int, most: Int): Int = if (least == most && least in 2..32 && least.countOneBits() == 1) least else 0
+/**
+ * The size of a team as [Gpu.team] has it, for subgroups of [least] to [most] invocations. Where a program [can say][pins] how
+ * large its own are, they are of 16 at least: Intel's GPUs have room for few numbers in a subgroup of 32, and AMD's have none smaller.
+ */
+internal fun teamOf(least: Int, most: Int, pins: Boolean = false): Int = when {
+    least == most && least in 2..MOST_TEAM && least.countOneBits() == 1 -> least
+    pins && least <= MOST_TEAM && most >= USUAL_TEAM -> maxOf(least, USUAL_TEAM)
+    else -> 0
+}
+
+private const val MOST_TEAM = 32
+private const val USUAL_TEAM = 16
 
 /** How a program uses one of its buffers: reads it, reads and writes it, or reads it as uniforms. */
 public enum class Slot { READ, WRITE, UNIFORM }
@@ -126,9 +142,15 @@ public enum class Slot { READ, WRITE, UNIFORM }
  * The programs that are not WGSL but SPIR-V, made ahead of time as tools/spirv describes. Each is asked for by [code],
  * which stands where a program's WGSL does.
  */
-internal enum class Ahead {
-    ENCODE,
-    UPDATE,
+internal enum class Ahead(val products: Products) {
+    ENCODE(Products.NVIDIA),
+    UPDATE(Products.NVIDIA),
+    ENCODE_ANY_MAKER(Products.ANY_MAKER),
+    UPDATE_ANY_MAKER(Products.ANY_MAKER),
+    ENCODE_PLAIN_16(Products.PLAIN_16),
+    UPDATE_PLAIN_16(Products.PLAIN_16),
+    ENCODE_PLAIN_8(Products.PLAIN_8),
+    UPDATE_PLAIN_8(Products.PLAIN_8),
     ;
 
     val code: String = "// made ahead: $name"
@@ -137,6 +159,28 @@ internal enum class Ahead {
         /** The program that [code] asks for, or null where it is WGSL. */
         fun of(code: String): Ahead? = entries.firstOrNull { it.code == code }
     }
+}
+
+/**
+ * What the programs made ahead of time do with what matrix cores make: `WAY` and `ROWS` in registers.glsl.
+ *
+ * @param lanes invocations in a subgroup that multiplies together. In smaller ones more of them do the same.
+ */
+public enum class Products(internal val lanes: Int) {
+    /**
+     * Keep it in registers, with VK_NV_cooperative_matrix2. The library never does: CUDA is faster on NVIDIA's cards. Tests have it, to
+     * show what the ways for any maker should come to.
+     */
+    NVIDIA(32),
+
+    /** Keep it in registers with VK_EXT_cooperative_matrix_maintenance1, which any maker's GPU may have. */
+    ANY_MAKER(32),
+
+    /** Keep the sums there, but pass results on through shared memory, in matrices of 16 vertices, as AMD's GPUs have them. */
+    PLAIN_16(32),
+
+    /** As [PLAIN_16], in matrices of 8 vertices by 16 numbers, as Intel's GPUs have them from the second generation of Xe on. */
+    PLAIN_8(16),
 }
 
 /** Memory on the GPU. Closing it frees the memory once the work that uses it has run. */

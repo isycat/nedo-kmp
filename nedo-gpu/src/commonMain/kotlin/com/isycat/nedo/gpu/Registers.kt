@@ -5,23 +5,37 @@ import com.isycat.nedo.sim.OptimizerWeights
 
 /**
  * The network where matrix cores hand one layer's results to the next in registers, as the NeDO reference's fused kernels
- * do. `Together` passes them through the memory a workgroup shares, which on an NVIDIA L4 made the largest program take
+ * do, in one of the ways that [Gpu.multiplies] names. `Together` passes them through the memory a workgroup shares, which on an NVIDIA L4 made the largest program take
  * twice as long as NeDO's. Its two large programs are made ahead of time: see [Ahead] and src/commonMain/glsl.
  */
-internal object Registers : NetworkKind {
-    const val WIDTH = 96
-
-    /** Bytes the invocations of a workgroup share: `held` in registers.glsl. */
-    private const val SHARED = 2048 * 16
+internal data class MatrixPrograms(val products: Products) : NetworkKind {
+    override fun network(optimizer: GpuOptimizer, weights: OptimizerWeights, graph: IntRows): GpuNetwork {
+        val (encode, update) = Ahead.entries.filter { it.products == products }
+        return RegisterNetwork(optimizer, weights, graph, encode, update)
+    }
 
     /** Whether [gpu] can work it, for a state [width] numbers wide. */
-    fun fits(width: Int, gpu: Gpu): Boolean = gpu.keepsProducts && gpu.halves && width == WIDTH && gpu.workgroupMemory >= SHARED
+    fun fits(width: Int, gpu: Gpu): Boolean = products in gpu.multiplies && gpu.halves && width == WIDTH
 
-    override fun network(optimizer: GpuOptimizer, weights: OptimizerWeights, graph: IntRows): GpuNetwork =
-        RegisterNetwork(optimizer, weights, graph)
+    companion object {
+        const val WIDTH = 96
+
+        /** Bytes the invocations of a workgroup share: `held` in registers.glsl. */
+        const val SHARED = 2048 * 16
+
+        /** All of it that the library uses and [gpu] can do for a state [width] numbers wide, the one with the least work first. */
+        fun all(width: Int, gpu: Gpu): List<MatrixPrograms> =
+            (Products.entries - Products.NVIDIA).map(::MatrixPrograms).filter { it.fits(width, gpu) }
+    }
 }
 
-private class RegisterNetwork(optimizer: GpuOptimizer, trained: OptimizerWeights, graph: IntRows) : GpuNetwork {
+private class RegisterNetwork(
+    optimizer: GpuOptimizer,
+    trained: OptimizerWeights,
+    graph: IntRows,
+    encode: Ahead,
+    update: Ahead,
+) : GpuNetwork {
     private val gpu = optimizer.make.gpu
     private val memory = ArrayList<GpuBuffer>()
     private val passes: List<Pass>
@@ -33,7 +47,7 @@ private class RegisterNetwork(optimizer: GpuOptimizer, trained: OptimizerWeights
         val ready = RegisterWeights(trained)
         val count = optimizer.count
         val tiles = groups(count, TILE)
-        val states = kept("states", 2L * tiles * TILE * Registers.WIDTH * 2)
+        val states = kept("states", 2L * tiles * TILE * MatrixPrograms.WIDTH * 2)
         val raw = kept("raw", 12L * count)
         val weights = filled("weights", ready.weights)
         val numbers = kept("network numbers", 4L * ready.numbers.size).also { gpu.write(it, ready.numbers) }
@@ -44,10 +58,10 @@ private class RegisterNetwork(optimizer: GpuOptimizer, trained: OptimizerWeights
             listOf(
                 describing(head),
                 make.ahead(
-                    Ahead.ENCODE, tiles, "rrrrrrrw",
+                    encode, tiles, "rrrrrrrw",
                     gradient, lastGradient, lastUpdate, pinnedBuffer, state, weights, numbers, states,
                 ),
-                make.ahead(Ahead.UPDATE, tiles, "rrrrrww", rows, items, states, weights, numbers, raw, state),
+                make.ahead(update, tiles, "rrrrrww", rows, items, states, weights, numbers, raw, state),
                 finishing(head + ready.scaleHead, raw, numbers),
             )
         }
@@ -153,7 +167,7 @@ private class RegisterWeights(private val trained: OptimizerWeights) {
     }
 
     private companion object {
-        const val WIDTH = Registers.WIDTH
+        const val WIDTH = MatrixPrograms.WIDTH
         const val WIDE = Layers.WIDER * WIDTH
         const val SIDE = MatrixCores.SIDE
 

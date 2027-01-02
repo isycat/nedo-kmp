@@ -91,11 +91,11 @@ internal class GpuBody(
         gpu.write(tally, IntArray(cells))
         gpu.write(planes, FloatArray(3 * PLANE * clothVertices * collider.parts))
         send()
-        val names = "const PARTS: u32 = ${collider.parts}u;\nconst BODY_CELLS_LOG: u32 = ${cellsLog}u;\n" +
-            "const BODY_FACE_COUNT: u32 = ${topology.faceCount}u;\nconst BODY_BALLS: u32 = ${BALL * topology.faceCount}u;\n" + lists.names
+        val names = partsNamed(collider.parts) + given("BODY_CELLS_LOG", cellsLog) + given("BODY_FACE_COUNT", topology.faceCount) +
+            given("BODY_BALLS", BALL * topology.faceCount) + lists.names
         val sorting = names + Shaders.BODY_GRID + Shaders.BODY_SORT
         val scanning =
-            "fn scan_size() -> u32 {\n    return ${cells}u;\n}\nfn beside() -> vec3<u32> {\n    return vec3<u32>();\n}\n" + Shaders.SCAN
+            given("BODY_CELLS", cells) + "fn scan_size() -> u32 {\n    return BODY_CELLS;\n}\nfn beside() -> vec3<u32> {\n    return vec3<u32>();\n}\n" + Shaders.SCAN
         fun sort(entry: String) = make.pass(sorting, entry, topology.faceCount, "rrrwrw", pose, mesh, frame, tally, starts, items)
         fun scan(entry: String, count: Int) = make.pass(scanning, entry, count, "rww", tally, starts, sums)
         // The second sort takes the counts back to zero.
@@ -105,7 +105,10 @@ internal class GpuBody(
             scan("scan_starts", WORKGROUP * groups(cells, Scan.BLOCK)),
             sort("body_fill"),
         )
-        fun finding(going: Boolean) = "const GOING: bool = $going;\n" + names + Shaders.BODY_GRID + Shaders.CLOSEST + Shaders.BODY_PLANES
+        // By powers of four, so that there are few programs to make ahead of time. Only the look along the way needs the room.
+        val partRoom = generateSequence(1) { 4 * it }.first { it >= collider.parts }
+        fun finding(going: Boolean) = "const GOING: bool = $going;\nconst PART_ROOM: u32 = ${if (going) partRoom else 1}u;\n" +
+            names + Shaders.BODY_GRID + Shaders.CLOSEST + Shaders.BODY_PLANES
         fun find(at: GpuBuffer, from: GpuBuffer) = make.pass(
             finding(going = at === heading), "body_planes", clothVertices, "rrrrrrrw",
             at, from, pose, mesh, frame, starts, items, planes,
@@ -251,7 +254,7 @@ internal class GpuBody(
                 "BODY_BESIDE" to beside.second,
             )
             var at = 0
-            names = lists.joinToString("") { (name, list) -> "const $name: u32 = ${at}u;\n".also { at += list.size } }
+            names = lists.joinToString("") { (name, list) -> given(name, at).also { at += list.size } }
             numbers = IntArray(at)
             at = 0
             for ((_, list) in lists) {

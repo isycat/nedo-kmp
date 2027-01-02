@@ -1,0 +1,103 @@
+// 1 1 1 1
+
+.version 8.4
+.target sm_80
+.address_size 64
+
+
+.visible .entry silk(
+	.param .align 8 .b8 silk_param_0[48]
+)
+{
+	.reg .pred 	%p<3>;
+	.reg .f32 	%f<4>;
+	.reg .b32 	%r<10>;
+	.reg .b64 	%rd<10>;
+
+
+	ld.param.u64 	%rd5, [silk_param_0+32];
+	ld.param.u64 	%rd3, [silk_param_0+16];
+	ld.param.u64 	%rd1, [silk_param_0];
+	cvta.to.global.u64 	%rd7, %rd5;
+	ld.global.u32 	%r1, [%rd7+448];
+	setp.eq.s32 	%p1, %r1, 0;
+	mov.u32 	%r9, 0;
+	@%p1 bra 	$L__BB0_2;
+
+	cvta.to.global.u64 	%rd8, %rd1;
+	mov.u32 	%r5, 1;
+	sub.s32 	%r6, %r5, %r1;
+	ld.global.u32 	%r7, [%rd7+24];
+	add.s32 	%r8, %r6, %r7;
+	cvt.rn.f32.u32 	%f1, %r8;
+	ld.global.f32 	%f2, [%rd8+64];
+	mul.ftz.f32 	%f3, %f2, %f1;
+	setp.lt.ftz.f32 	%p2, %f3, 0f3E4CCCBF;
+	selp.u32 	%r9, 1, 0, %p2;
+
+$L__BB0_2:
+	cvta.to.global.u64 	%rd9, %rd3;
+	st.global.u32 	[%rd9], %r9;
+	ret;
+
+}
+.visible .entry nedo_counted(
+	.param .align 8 .b8 nedo_counted_param_0[48],
+	.param .u64 nedo_counted_param_1
+)
+{
+	.reg .pred 	%p<5>;
+	.reg .b16 	%rs<5>;
+	.reg .f32 	%f<4>;
+	.reg .b32 	%r<17>;
+	.reg .b64 	%rd<13>;
+
+
+	ld.param.u64 	%rd11, [nedo_counted_param_1];
+	ld.param.u64 	%rd9, [nedo_counted_param_0+32];
+	ld.param.u64 	%rd7, [nedo_counted_param_0+16];
+	ld.param.u64 	%rd5, [nedo_counted_param_0];
+	cvta.to.global.u64 	%rd12, %rd11;
+	ld.global.u32 	%r7, [%rd12+4];
+	ld.global.u32 	%r8, [%rd12];
+	mul.lo.s32 	%r9, %r7, %r8;
+	ld.global.u32 	%r10, [%rd12+8];
+	mul.lo.s32 	%r1, %r9, %r10;
+	mov.u32 	%r16, %ctaid.x;
+	setp.ge.u32 	%p1, %r16, %r1;
+	@%p1 bra 	$L__BB1_5;
+
+	cvta.to.global.u64 	%rd1, %rd7;
+	cvta.to.global.u64 	%rd2, %rd5;
+	mov.u32 	%r3, %nctaid.x;
+	cvta.to.global.u64 	%rd3, %rd9;
+
+$L__BB1_2:
+	ld.global.u32 	%r5, [%rd3+448];
+	setp.eq.s32 	%p2, %r5, 0;
+	mov.u16 	%rs4, 0;
+	@%p2 bra 	$L__BB1_4;
+
+	mov.u32 	%r11, 1;
+	sub.s32 	%r12, %r11, %r5;
+	ld.global.u32 	%r13, [%rd3+24];
+	add.s32 	%r14, %r12, %r13;
+	cvt.rn.f32.u32 	%f1, %r14;
+	ld.global.f32 	%f2, [%rd2+64];
+	mul.ftz.f32 	%f3, %f2, %f1;
+	setp.lt.ftz.f32 	%p3, %f3, 0f3E4CCCBF;
+	selp.u16 	%rs4, 1, 0, %p3;
+
+$L__BB1_4:
+	cvt.u32.u16 	%r15, %rs4;
+	st.global.u32 	[%rd1], %r15;
+	bar.sync 	0;
+	add.s32 	%r16, %r16, %r3;
+	setp.lt.u32 	%p4, %r16, %r1;
+	@%p4 bra 	$L__BB1_2;
+
+$L__BB1_5:
+	ret;
+
+}
+

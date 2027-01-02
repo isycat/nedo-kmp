@@ -66,14 +66,15 @@ void main() {
     meet();
     States seen[INPUTS];
     [[unroll]] for (uint b = 0; b < INPUTS; b++) {
-        coopMatLoad(seen[b], held, SEEN + team() * SIDE * 3 + EIGHTS * b, 3, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(seen[b], held, SEEN + team() * ROWS * 3 + EIGHTS * b, 3, gl_CooperativeMatrixLayoutRowMajor);
     }
     Sums s[ALL];
     START(s, ALL, BIAS, WIDTH)
     ADD(s, ALL, seen, INPUTS, SEEN_WEIGHTS)
     EACH(s, ALL, silu_of)
     States x[ALL];
-    TAKE(x, s, ALL)
+    CLEAR
+    TAKE(x, s, ALL, 0)
     meet();
     FETCH(SECOND, 0, WIDTH, 12)
     FETCH_BIASES(SECOND_BIAS, BIAS, WIDTH)
@@ -83,17 +84,10 @@ void main() {
     meet();
     // Written to main memory from registers, each piece would be a part of the 32 bytes that memory takes at once, which it
     // would have to read first. So the states are put in order here.
-    [[unroll]] for (uint b = 0; b < ALL; b++) {
-        const coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator> half_s =
-            coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator>(s[b]);
-        coopMatStore(half_s, held, team() * SIDE * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
-    }
-    NORMALISE(s)
-    [[unroll]] for (uint b = 0; b < ALL; b++) {
-        const coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator> half_s =
-            coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator>(s[b]);
-        coopMatStore(half_s, held, NORMAL + team() * SIDE * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
-    }
+    KEEP(s, ALL, 0)
+    NORMALISE(s, NORMAL)
+    CLEAR
+    KEEP(s, ALL, NORMAL)
     meet();
     const uint first = 12 * vertices_from(), normal = uint(states.length()) / 2;
     [[unroll]] for (uint i = lane; i < 12 * BLOCK; i += LANES) {

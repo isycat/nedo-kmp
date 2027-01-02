@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::ffi::{c_char, CString};
 use std::path::PathBuf;
 use std::process::Command;
-use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -59,7 +58,7 @@ pub struct Processor {
     compiler: String,
     /// How products, quotients and roots round: exactly, or loosely as a card may.
     rounding: &'static str,
-    card_too: Option<crate::card::Compiler>,
+    card_too: Option<crate::compiler::Compiler>,
     memory: HashMap<u64, Layout>,
     programs: Vec<Program>,
     threads: Vec<Sender<Arc<Work>>>,
@@ -92,11 +91,8 @@ impl Processor {
                 send
             })
             .collect();
-        // With NVIDIA's compiler at hand every program is shown to it as well, for the card it names.
-        let card_too = match std::env::var("NEDO_CUDA_CHECK") {
-            Ok(architecture) => Some(crate::card::Compiler::open(architecture)?),
-            Err(_) => None,
-        };
+        // With NVIDIA's compiler at hand every program is shown to it as well.
+        let card_too = if std::env::var("NEDO_CUDA_CHECK").is_ok() { Some(crate::compiler::Compiler::open()?) } else { None };
         let compiler = std::env::var("CXX").unwrap_or("g++".into());
         let rounding = if std::env::var("NEDO_CUDA_ROUNDING").is_ok_and(|r| r == "loose") { "-DLOOSE" } else { "-ULOOSE" };
         Ok(Self { kept, compiler, rounding, card_too, memory: HashMap::new(), programs: Vec::new(), threads, finished, times: None, conditions: Vec::new() })
@@ -143,13 +139,13 @@ impl Runner for Processor {
 
     fn program(&mut self, label: &str, program: &Translated) -> Result<usize, String> {
         if let Some(compiler) = &self.card_too {
-            let binary = self.kept.file(&compiler.how(), &program.code, |file| {
+            let assembly = self.kept.file(&compiler.how(), &program.code, |file| {
                 std::fs::write(file, compiler.compile(&program.code)?).map_err(|e| e.to_string())
             })?;
             if let Ok(shown) = std::env::var("NEDO_CUDA_SHOW") {
-                let name = format!("{shown}/{label}-{}", binary.file_name().unwrap_or_default().to_string_lossy());
+                let name = format!("{shown}/{label}-{}", assembly.file_name().unwrap_or_default().to_string_lossy());
                 std::fs::write(format!("{name}.cu"), &program.code).map_err(|e| e.to_string())?;
-                std::fs::copy(binary, format!("{name}.cubin")).map_err(|e| e.to_string())?;
+                std::fs::copy(assembly, format!("{name}.ptx")).map_err(|e| e.to_string())?;
             }
         }
         let file = self.kept.file(&format!("{} {FLAGS:?} {}", self.compiler, self.rounding), &program.code, |file| {
@@ -209,7 +205,7 @@ impl Runner for Processor {
     fn read(&mut self, from: u64, bytes: u64) -> Result<Read, String> {
         let bytes = bytes as usize;
         let copy = unsafe { std::slice::from_raw_parts(from as *const u8, bytes) }.to_vec().into_boxed_slice();
-        Ok(Read { data: Box::into_raw(copy) as *mut u8, bytes, event: null_mut() })
+        Ok(Read { data: Box::into_raw(copy) as *mut u8, bytes })
     }
 
     fn arrived(&mut self, _read: &Read) -> Result<bool, String> {

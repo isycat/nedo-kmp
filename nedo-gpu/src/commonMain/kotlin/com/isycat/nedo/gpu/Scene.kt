@@ -214,6 +214,18 @@ internal object Scan {
     fun sumsBytes(counts: Int): Long = 4L * groups(counts, BLOCK)
 }
 
+/**
+ * A number of the scene's that a program has as a constant. Programs that are made ahead of time take it when they are
+ * loaded, so it may not be used where WGSL has to know it: as the length of an array, or in another constant.
+ */
+internal fun given(name: String, number: Int): String = "const $name: u32 = ${number}u;$GIVEN\n"
+
+/** What tells a constant of [given]. */
+internal const val GIVEN: String = " // given"
+
+/** How many parts a body has, as the constant PARTS. Only programs for a body of several take it when they are loaded. */
+internal fun partsNamed(parts: Int): String = if (parts > 1) given("PARTS", parts) else "const PARTS: u32 = ${parts}u;\n"
+
 /** What a program that takes places in lists starts with: see team.wgsl. */
 internal fun Gpu.teamwork(): String = lane() + if (team > 0) "const TEAM: u32 = ${team}u;\n" + Shaders.TEAM else Shaders.NO_TEAM
 

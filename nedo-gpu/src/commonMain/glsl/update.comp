@@ -32,9 +32,14 @@ const uint OWN = BLOCK * 13;
 const uint NARROWING = 64 * 13;
 // The biases lie behind the weights that they go with.
 const uint BIAS = WIDTH * 13;
-const uint BIAS_AFTER = BIAS + SIDE * (WIDTH / 4 + 1);
+// As far behind as 16 rows need, so that what goes through `held` meanwhile fits before them.
+const uint BIAS_AFTER = BIAS + 16 * (WIDTH / 4 + 1);
 const uint MIDDLE_BIAS = NARROWING + WIDTH * 9;
 const uint POOLED = 8;
+const uint POOLERS = LANES / 12;
+// Where the normalised states lie when they have to go through `held`, behind what normalising takes, and a tile's pooled states.
+const uint THROUGH = SCRATCH;
+const uint POOLING = THROUGH + BLOCK * 13;
 
 float number(uint i) { return numbers[i / 4][i % 4]; }
 // GELU by the same fit as `erfc` in math.wgsl.
@@ -95,9 +100,9 @@ void main() {
     States x[ALL];
     Sums s[ALL];
     [[unroll]] for (uint b = 0; b < ALL; b++) {
-        coopMatLoad(x[b], held, team() * SIDE * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
-        coopmat<float16_t, gl_ScopeSubgroup, SIDE, SIDE, gl_MatrixUseAccumulator> own;
-        coopMatLoad(own, held, OWN + team() * SIDE * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(x[b], held, team() * ROWS * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
+        HalfSums own;
+        coopMatLoad(own, held, OWN + team() * ROWS * 13 + EIGHTS * b, 13, gl_CooperativeMatrixLayoutRowMajor);
         s[b] = Sums(own);
     }
     meet();
@@ -113,8 +118,9 @@ void main() {
     ADD(s, ALL, x, ALL, 0)
     {
         Sums normal[ALL] = s;
-        NORMALISE(normal)
-        TAKE(x, normal, ALL)
+        CLEAR
+        NORMALISE(normal, 0)
+        TAKE(x, normal, ALL, THROUGH)
     }
     // What the middle adds to starts from the biases of its second layer.
     [[unroll]] for (uint b = 0; b < ALL; b++) {
@@ -135,29 +141,49 @@ void main() {
         ADD(wide, PART, x, ALL, 0)
         EACH(wide, PART, gelu_of)
         States bent[PART];
-        TAKE(bent, wide, PART)
+        CLEAR
+        TAKE(bent, wide, PART, 0)
         ADD(s, ALL, bent, PART, NARROWING)
     }
-    NORMALISE(s)
-    TAKE(x, s, ALL)
+    CLEAR
+    NORMALISE(s, 0)
+    TAKE(x, s, ALL, THROUGH)
     meet();
-    [[unroll]] for (uint b = 0; b < ALL; b++) {
-        coopMatPerElementNV(s[b], s[b], there, vertices_from() + team() * SIDE);
-        Sums total;
-        coopMatReduceNV(total, s[b], gl_CooperativeMatrixReduceColumnNV, added);
-        // Every row is the same: it is the first that counts.
-        coopMatStore(total, held, (team() * ALL + b) * SIDE * FOURS, FOURS, gl_CooperativeMatrixLayoutRowMajor);
+#if WAY == PLAIN
+    // A lane adds up eight numbers of every tenth vertex.
+    if (lane < 12 * POOLERS) {
+        vec4 low = vec4(0), high = vec4(0);
+        for (uint row = lane / 12; row < BLOCK; row += POOLERS) {
+            const uvec4 eight = vertices_from() + row < cloth ? held[THROUGH + row * 13 + lane % 12] : uvec4(0);
+            low += vec4(unpackHalf2x16(eight.x), unpackHalf2x16(eight.y));
+            high += vec4(unpackHalf2x16(eight.z), unpackHalf2x16(eight.w));
+        }
+        held[POOLING + 2 * lane] = floatBitsToUint(low);
+        held[POOLING + 2 * lane + 1] = floatBitsToUint(high);
     }
+#else
+    [[unroll]] for (uint b = 0; b < ALL; b++) {
+        coopMatPerElement(s[b], s[b], there, vertices_from() + team() * ROWS);
+        Sums total;
+        coopMatReduce(total, s[b], ALONG_COLUMNS, added);
+        // Every row is the same: it is the first that counts.
+        coopMatStore(total, held, (team() * ALL + b) * ROWS * FOURS, FOURS, gl_CooperativeMatrixLayoutRowMajor);
+    }
+#endif
     meet();
     if (lane < WIDTH / 4) {
         vec4 total = vec4(0);
-        [[unroll]] for (uint t = 0; t < TEAMS; t++) total += uintBitsToFloat(held[(t * ALL + lane / FOURS) * SIDE * FOURS + lane % FOURS]);
+#if WAY == PLAIN
+        [[unroll]] for (uint t = 0; t < POOLERS; t++) total += uintBitsToFloat(held[POOLING + 2 * 12 * t + lane]);
+#else
+        [[unroll]] for (uint t = 0; t < TEAMS; t++) total += uintBitsToFloat(held[(t * ALL + lane / FOURS) * ROWS * FOURS + lane % FOURS]);
+#endif
         const float unit = 1073741824.0 / (number(LARGEST_STATE) * float(cloth));
         const float rows = float(min(BLOCK, cloth - min(vertices_from(), cloth)));
         [[unroll]] for (uint i = 0; i < 4; i++) {
             const uint k = 4 * lane + i;
             const int whole = int(round((total[i] * number(LAST_SCALE + k) + rows * number(LAST_SHIFT + k)) * unit));
-            atomicAdd(state[POOLED + k], whole, gl_ScopeQueueFamily, gl_StorageSemanticsBuffer, gl_SemanticsRelaxed);
+            atomicAdd(state[POOLED + k], whole, gl_ScopeQueueFamily, 0, gl_SemanticsRelaxed);
         }
     }
     meet();
@@ -167,7 +193,8 @@ void main() {
     START(s, ALL, BIAS, WIDTH)
     ADD(s, ALL, x, ALL, 0)
     EACH(s, ALL, silu_of)
-    TAKE(x, s, ALL)
+    CLEAR
+    TAKE(x, s, ALL, 0)
     meet();
     FETCH(HEAD_SECOND, 0, 16, 12)
     meet();
@@ -175,7 +202,7 @@ void main() {
     direction[0] = Sums(0.0);
     ADD(direction, 1, x, ALL, 0)
     meet();
-    coopMatStore(direction[0], held, team() * SIDE * 5, 5, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(direction[0], held, team() * ROWS * 5, 5, gl_CooperativeMatrixLayoutRowMajor);
     meet();
     const uint v = vertices_from() + lane;
     if (lane < BLOCK && v < cloth) {

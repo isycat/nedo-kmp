@@ -79,7 +79,7 @@ class NetworkTimings {
 
     /** Every way there is, or those that `NEDO_NETWORK` names, with commas between. */
     private fun kinds(gpu: Gpu): List<NetworkKind> = asked("NEDO_NETWORK")?.split(',')?.map(Arrangement::named)
-        ?: (tilings(gpu) + listOfNotNull(Registers.takeIf { it.fits(weights.width, gpu) }, Fused.takeIf { gpu.runsFused }))
+        ?: (Products.entries.map(::MatrixPrograms).filter { it.fits(weights.width, gpu) } + tilings(gpu) + listOfNotNull(Fused.takeIf { it.fits(weights.width, gpu) }))
 
     /** The usual shares first, then the matrix cores, then all other shares that fit this GPU. */
     private fun tilings(gpu: Gpu): List<Tiling> {

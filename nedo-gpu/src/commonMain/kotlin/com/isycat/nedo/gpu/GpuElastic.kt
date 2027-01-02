@@ -106,7 +106,7 @@ internal class GpuElastic(
         for (v in 0 until held.count) members[place[held.group[v]]++] = v
         stayMembers = ints("stay members", first + members)
         stay = make.shared(Shaders.STAY, "stay", held.groups, "rwr", positions, stays, stayMembers)
-        val pushing = "const PARTS: u32 = ${body?.parts ?: 0}u;\n" + Shaders.FRICTION +
+        val pushing = partsNamed(body?.parts ?: 0) + Shaders.FRICTION +
             (if (make.addsFloats) Shaders.OWN_MASS else Shaders.GATHER) +
             (if (pushed == null) Shaders.PUSH_LATER else Shaders.STEP_OF_PUSH + Shaders.PUSHED + Shaders.TAKE_PUSHES) + Shaders.ALONE
         val planes = body?.planes ?: nothing

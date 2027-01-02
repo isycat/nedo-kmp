@@ -16,7 +16,8 @@ internal interface NetworkKind {
 
     companion object {
         /** What suits [gpu] and a state [width] numbers wide. */
-        fun of(width: Int, gpu: Gpu): NetworkKind = Registers.takeIf { it.fits(width, gpu) } ?: Tiling.of(width, gpu)
+        fun of(width: Int, gpu: Gpu): NetworkKind = Fused.takeIf { it.fits(width, gpu) }
+            ?: MatrixPrograms.all(width, gpu).firstOrNull() ?: Tiling.of(width, gpu)
     }
 }
 

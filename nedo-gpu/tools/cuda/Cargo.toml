@@ -1,5 +1,5 @@
-# A CUDA backend for the solver's own WGSL programs, to measure the other backends against. The tests load it; nothing
-# that ships depends on it.
+# Makes the library's programs for CUDA, and runs them on the processor to check them. The tests load it; the library ships what it
+# has made ahead of time, and not this.
 [package]
 name = "nedo-cuda"
 version = "0.1.0"

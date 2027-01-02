@@ -2,8 +2,8 @@
 
 Cloth simulation in Kotlin Multiplatform: a port of the
 [Neural Deformable Optimizer (NeDO)](https://github.com/zhojyu/nedo) by Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles
-Macklin and Anka He Chen that needs no CUDA. It computes on the GPU with Vulkan, Metal or WebGPU, on Linux,
-Windows, macOS, on the JVM and in the browser, with the weights the authors published.
+Macklin and Anka He Chen that runs on any maker's GPU. It computes with Vulkan, Metal or WebGPU, and on NVIDIA cards with CUDA, on Linux,
+Windows, macOS, on the JVM and in the browser, with the weights the authors published. Nothing but the GPU's driver has to be installed.
 
 This is an independent port. The NeDO authors have no part in it. Their paper is <https://arxiv.org/abs/2612.31513>.
 
@@ -143,7 +143,7 @@ the turns, with the lowest and highest behind it.
 | **NeDO's own code**, CUDA | 3.40 (3.35 to 3.46) | |
 | This port, Vulkan | **2.75** (2.72 to 2.77) | 19% less time |
 | This port, WebGPU outside a browser (wgpu on Vulkan) | **2.76** (2.72 to 2.79) | 19% less time |
-| This port through CUDA, for comparison only | 2.57 (2.56 to 2.57) | 24% less time |
+| This port through CUDA | 2.57 (2.56 to 2.57) | 24% less time |
 
 | Second session | ms a step | against NeDO's CUDA |
 | --- | --- | --- |
@@ -201,8 +201,11 @@ NEDO_EXAMPLE=/path/to/nedo/examples/configs/two-layers.yaml NEDO_ITERATIONS=5 NE
     nedo-gpu/build/bin/linuxX64/releaseTest/test.kexe --ktest_filter='*ExampleScene*'
 ```
 
-`NEDO_GPU=direct` uses Vulkan without wgpu in between. The comment on `ExampleScene` lists the other settings, and
-`nedo-gpu/tools/cuda` runs the same programs through CUDA.
+An NVIDIA card from the RTX 30 series on, with a driver from version 550 on, is used through CUDA, any other through Vulkan. `NEDO_GPU=direct` uses Vulkan instead, and `NEDO_GPU=wgpu` Vulkan through wgpu. The comment on
+`ExampleScene` lists the other settings.
+
+The programs for CUDA are made ahead of time. After a change to a program `nedo-gpu/tools/cuda/ahead.sh` makes them again, and a test
+fails until it has: see `nedo-gpu/tools/cuda/README.md`.
 
 ### Releases
 

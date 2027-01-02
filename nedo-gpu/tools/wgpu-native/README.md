@@ -8,8 +8,7 @@ what is here. The recipe is the one ditto3D-renderer uses, at the same release.
 - `bindings-made-ahead.patch`: makes the build script copy those bindings, and builds only the static library.
 - `additions.patch`: three functions more. `wgpuAdapterMatrixCores` says which matrix multiplications the GPU has cores
   for, and devices may then use them: wgpu calls them experimental and wgpu-native 29 has no way to ask for them.
-  `wgpuAdapterKeepsProducts` says whether `VK_NV_cooperative_matrix2` has what the library's programs made ahead of time
-  need, and a device made with matrix cores then opens with it, which wgpu does not know of.
+  `wgpuAdapterTeam` says how many invocations run in step.
   `wgpuSpirv` turns WGSL into the SPIR-V that the library's own Vulkan backend runs.
 
 After changing the release, make the bindings again: in an unpatched checkout on Linux with libclang, run

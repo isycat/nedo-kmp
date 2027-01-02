@@ -101,12 +101,24 @@ class GpuOptimizerTest {
         }
     }
 
+    /** For proof only, with `NEDO_GPU=rtx`: the library has no use for it. */
     @Test
     fun theNetworkKeptInRegistersProposesNearlyTheSame(): GpuTestResult = gpuTest { gpu ->
-        if (!Registers.fits(PublishedWeights.load().width, gpu)) return@gpuTest println("this GPU does not let programs keep products")
-        val apart = apart(gpu, Registers)
+        val kind = MatrixPrograms(Products.NVIDIA)
+        if (!kind.fits(PublishedWeights.load().width, gpu)) return@gpuTest println("this GPU is not opened with NVIDIA's extension")
+        val apart = apart(gpu, kind)
         println("kept in registers the proposals differ by $apart of the step scale")
         assertTrue(apart < 2e-2, "the proposals differ by $apart of the step scale")
+    }
+
+    @Test
+    fun theProgramsForAnyMakersMatrixCoresProposeNearlyTheSame(): GpuTestResult = gpuTest { gpu ->
+        val kinds = MatrixPrograms.all(PublishedWeights.load().width, gpu)
+        if (kinds.isEmpty()) return@gpuTest println("this GPU has no matrix cores for the programs made ahead of time")
+        for (kind in kinds) {
+            val apart = apart(gpu, kind)
+            assertTrue(apart < 2e-2, "with $kind the proposals differ by $apart of the step scale")
+        }
     }
 
     /** The reference's own programs, which the CUDA path alone can run. */
@@ -183,7 +195,7 @@ class GpuOptimizerTest {
                 "all vertices together by ${together.asList()}",
         )
         // What every vertex shares does not average out: it would carry the whole cloth away, step by step.
-        val shared = if (kind == Registers) {
+        val shared = if (kind is MatrixPrograms) {
             3e-4
         } else if (kind is Tiling && kind.bytes) {
             8e-3

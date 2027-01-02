@@ -72,16 +72,16 @@ internal class NetworkTrial(private val gpu: Gpu, private val weights: Optimizer
 
         /**
          * The ways worth trying on [gpu], for a state [width] numbers wide, the usual one first. On a processor that stands in
-         * for a GPU that one is all: a trial would take seconds there.
+         * for a GPU that one is all: a trial would take seconds there. Through CUDA there is but one that is made ahead of time.
          */
         fun kinds(width: Int, gpu: Gpu): List<NetworkKind> {
             val usual = listOf(NetworkKind.of(width, gpu))
-            if (gpu.onProcessor) return usual
+            if (gpu.onProcessor || Fused.fits(width, gpu)) return usual
             val shares = Tiling.shares(width, gpu)
             // Without the weights fetched into the memory a workgroup shares: where that memory is slow, this is the faster.
             val direct = Shares(shares.tile, shares.blocks, shares.tile / 4, shares.sums)
-            val bytes = Tiling.bytes(width, gpu).takeIf { gpu.matrixCores.isEmpty() }
-            return (usual + Together.all(width, gpu).take(1) + shares + direct + listOfNotNull(bytes)).distinct()
+            val bytes = Tiling.bytes(width, gpu).takeIf { gpu.matrixCores.isEmpty() && gpu.multiplies.isEmpty() }
+            return (usual + MatrixPrograms.all(width, gpu) + Together.all(width, gpu).take(1) + shares + direct + listOfNotNull(bytes)).distinct()
         }
 
         /** The one of [kinds] to use when they took [times]. */

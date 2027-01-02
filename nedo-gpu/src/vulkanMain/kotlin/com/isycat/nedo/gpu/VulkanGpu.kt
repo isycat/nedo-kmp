@@ -21,6 +21,7 @@ internal class VulkanGpu(
     card: Card,
     /** Nanoseconds between two counts of the device's clock. */
     val tick: Float,
+    words: (Ahead) -> IntArray,
     private val closeInstance: () -> Unit,
 ) : Gpu {
     override val name: String = card.name
@@ -31,11 +32,11 @@ internal class VulkanGpu(
     override val workgroupMemory: Int = card.room.workgroupMemory
     override val addsFloats: Boolean = card.addsFloats
     override val team: Int = card.team
-    override val keepsProducts: Boolean = card.keepsProducts
+    override val multiplies: Set<Products> = card.multiplies
     override val buffersAtOnce: Int = card.room.buffersAtOnce
     override val leavesOut: Boolean = calls.commands.onlyIf != null
     private val programs = ProgramCache<VulkanProgram>()
-    private val makers = VulkanPrograms(device, calls)
+    private val makers = VulkanPrograms(device, calls, card.pins, card.team, words)
 
     override fun buffer(label: String, bytes: Long, uniform: Boolean): GpuBuffer =
         work.memory.make(bytes, VulkanMemory.Place.GPU, uniform).also { work.clear(it) }

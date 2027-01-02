@@ -212,11 +212,11 @@ class ExampleScene {
     /**
      * Times [steps] steps as an app takes them with [GpuSimulator], which sees the cloth and judges its rest all along. First with a look after
      * each step that the GPU has to wait for, then as [GpuSimulator] has it. The body stands still, and
-     * the network is the one [NetworkTrial] picks here.
+     * the network is the one [NetworkTrial] picks here, unless `NEDO_NETWORK` names one.
      */
     private suspend fun loop(gpu: Gpu, example: Example, steps: Int) {
         val weights = weightsAsked(PublishedWeights::load)
-        val network = NetworkTrial(gpu, weights, example.model).fastest()
+        val network = if (setting("NEDO_NETWORK") == null) NetworkTrial(gpu, weights, example.model).fastest() else Arrangement.asked(weights.width, gpu)
         println("EXAMPLE loop network ${Arrangement.name(network)}")
         val plan = example.plan
         for ((stepsALook, looksAhead) in listOf(1 to 1, GpuSimulator.STEPS_A_LOOK to 2)) {

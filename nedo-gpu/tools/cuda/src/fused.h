@@ -6,7 +6,8 @@
 // warp is its row group g and its column pair j, and it holds of every 16 by 16 block of states rows g and g + 8, columns
 // 2j, 2j + 1, 2j + 8 and 2j + 9, as the card's matrix cores take and give them. What one layer makes is thus where the next needs it.
 //
-// The solver's tests write what comes before this: WARPS, PARTS, PADDED, MIN_LOG_SCALE and where each tensor starts.
+// Fused.kt writes what comes before this: WARPS, MIN_LOG_SCALE and where each tensor starts. What goes with the size
+// of the cloth is read from the lengths of buffers, so that the programs made ahead of time serve every cloth.
 #define LANES (32 * WARPS)
 #define BLOCK (16 * WARPS)
 #define SMALLEST 1.1754943508222875e-38f
@@ -227,6 +228,8 @@ template <class F> FN f32 altogether(f32 x, F both, f32* by_warp, Lane lane) {
 }
 
 typedef unsigned long long u64;
+// How many parts the first program describes, from the buffer it writes: three numbers a part, and four more.
+FN u32 parts_of(const run<f32>& stat) { return (stat.count - 4) / 3; }
 #ifdef __CUDACC__
 FN void add_whole(u64& sum, u64 x) { atomicAdd(&sum, x); }
 #else
@@ -236,7 +239,13 @@ inline void add_whole(u64& sum, u64 x) { __atomic_fetch_add(&sum, x, __ATOMIC_RE
 #define POOL_SCALE 4294967296.f
 
 #if defined(FUSED_REDUCE)
-// Leaves out pinned vertices, and describes each ROWS vertices' gradients: the peak, the squares over the peak's, and how many are free.
+// How many vertices a part is, as Fused.kt has it: as few as leave no more than 256 parts.
+FN u32 rows_of(u32 cloth) {
+    u32 rows = 64;
+    while (256ull * rows < cloth) rows *= 2;
+    return rows;
+}
+// Leaves out pinned vertices, and describes the gradients of each part's vertices: the peak, the squares over the peak's, and how many are free.
 WORKGROUP f32 by_warp[WARPS];
 FN void fused_reduce(const Buffers& buffers, Place place) {
     const Lane lane = lane_of(place);
@@ -246,36 +255,39 @@ FN void fused_reduce(const Buffers& buffers, Place place) {
     const auto state = whole<f32>(buffers.buffer[3]);
     const auto raw = whole<f32>(buffers.buffer[4]);
     const auto stat = whole<f32>(buffers.buffer[5]);
+    const u32 parts = parts_of(stat);
     const auto pool = whole<u64>(buffers.buffer[6]);
     const f32 log_reach = at(whole<f32>(buffers.buffer[0]), LOG_REACH);
-    f32 mine[ROWS > LANES ? ROWS / LANES : 1][3], peak = 0.f, free = 0.f, squares = 0.f;
-    UNROLL for (u32 i = 0; i * LANES + lane.id < ROWS; i++) {
-        const u32 v = part * ROWS + i * LANES + lane.id;
-        const bool moves = v < cloth && at(pinned, least(v, cloth - 1)) == 0;
+    f32 peak = 0.f, free = 0.f, squares = 0.f;
+    const u32 rows = rows_of(cloth);
+    for (u32 v = part * rows + lane.id; v < (part + 1) * rows && v < cloth; v += LANES) {
+        const bool moves = at(pinned, v) == 0;
         free += moves ? 1.f : 0.f;
         UNROLL for (u32 axis = 0; axis < 3; axis++) {
             const f32 g = moves ? at(gradient, 3 * v + axis) : 0.f;
-            if (v < cloth) at(raw, 3 * v + axis) = g;
-            mine[i][axis] = g;
+            at(raw, 3 * v + axis) = g;
             peak = most(peak, size_of(g));
         }
     }
     peak = altogether(peak, Largest(), by_warp, lane);
     const f32 by = 1.f / (peak > 0.f ? peak : 1.f);
-    UNROLL for (u32 i = 0; i * LANES + lane.id < ROWS; i++) {
-        UNROLL for (u32 axis = 0; axis < 3; axis++) squares += (mine[i][axis] * by) * (mine[i][axis] * by);
+    for (u32 v = part * rows + lane.id; v < (part + 1) * rows && v < cloth; v += LANES) {
+        UNROLL for (u32 axis = 0; axis < 3; axis++) {
+            const f32 g = at(raw, 3 * v + axis) * by;
+            squares += g * g;
+        }
     }
     squares = altogether(squares, Adding(), by_warp, lane);
     free = altogether(free, Adding(), by_warp, lane);
     if (lane.id == 0) {
         at(stat, part) = peak;
-        at(stat, PARTS + part) = squares;
-        at(stat, 2 * PARTS + part) = free;
+        at(stat, parts + part) = squares;
+        at(stat, 2 * parts + part) = free;
     }
     if (part == 0) {
         at(pool, lane.id) = 0;
         // The other programs read the step scale here, since the last of them changes it while others of its workgroups still read.
-        if (lane.id < 3) at(stat, 3 * PARTS + lane.id) = least(at(state, lane.id), log_reach);
+        if (lane.id < 3) at(stat, 3 * parts + lane.id) = least(at(state, lane.id), log_reach);
     }
 }
 
@@ -289,6 +301,7 @@ FN void fused_encode(const Buffers& buffers, Place place) {
     const auto last_update = whole<f32>(buffers.buffer[3]);
     const auto pinned = whole<u32>(buffers.buffer[4]);
     const auto stat = whole<f32>(buffers.buffer[5]);
+    const u32 parts = parts_of(stat);
     const auto weights = whole<Eight>(buffers.buffer[6]);
     const auto numbers = whole<vec<f32, 2>>(buffers.buffer[7]);
     const auto states = whole<Eight>(buffers.buffer[8]);
@@ -296,12 +309,12 @@ FN void fused_encode(const Buffers& buffers, Place place) {
     const auto state = whole<f32>(buffers.buffer[10]);
 
     f32 peak = 0.f, squares = 0.f, free = 0.f;
-    UNROLL for (u32 p = lane.id; p < PARTS; p += LANES) peak = most(peak, at(stat, p));
+    for (u32 p = lane.id; p < parts; p += LANES) peak = most(peak, at(stat, p));
     peak = altogether(peak, Largest(), shared.by_warp, lane);
-    UNROLL for (u32 p = lane.id; p < PARTS; p += LANES) {
+    for (u32 p = lane.id; p < parts; p += LANES) {
         const f32 ratio = at(stat, p) / (peak > 0.f ? peak : 1.f);
-        squares += at(stat, PARTS + p) * ratio * ratio;
-        free += at(stat, 2 * PARTS + p);
+        squares += at(stat, parts + p) * ratio * ratio;
+        free += at(stat, 2 * parts + p);
     }
     squares = altogether(squares, Adding(), shared.by_warp, lane);
     free = altogether(free, Adding(), shared.by_warp, lane);
@@ -323,7 +336,7 @@ FN void fused_encode(const Buffers& buffers, Place place) {
             f32 x = 0.f;
             if (moves && column < 9) {
                 x = column < 3 ? at(raw, 3 * v + axis) : column < 6 ? at(last_gradient, 3 * v + axis) : at(last_update, 3 * v + axis);
-                x = x / (column < 6 ? rms : most(exponential(at(stat, 3 * PARTS + axis)), SMALLEST));
+                x = x / (column < 6 ? rms : most(exponential(at(stat, 3 * parts + axis)), SMALLEST));
             }
             seen[h][i] = 10.f * tangent_h(x * 0.1f);
         }
@@ -372,6 +385,7 @@ FN void fused_update(const Buffers& buffers, Place place) {
     const auto neighbours = whole<u32>(buffers.buffer[1]);
     const auto most_neighbours = whole<u32>(buffers.buffer[2]);
     const auto inverse_degree = whole<f32>(buffers.buffer[3]);
+    const u32 padded = inverse_degree.count;
     const auto states = whole<Eight>(buffers.buffer[4]);
     const auto normal = whole<Eight>(buffers.buffer[5]);
     const auto weights = whole<Eight>(buffers.buffer[6]);
@@ -386,7 +400,7 @@ FN void fused_update(const Buffers& buffers, Place place) {
     for (u32 slot = 0; slot <= slots; slot++) {
         Eight eight[2][3];
         UNROLL for (u32 h = 0; h < 2; h++) {
-            const u32 v = first + lane.row(h), from = slot == 0 ? v : at(neighbours, (slot - 1) * PADDED + v);
+            const u32 v = first + lane.row(h), from = slot == 0 ? v : at(neighbours, (slot - 1) * padded + v);
             UNROLL for (u32 i = 0; i < 3; i++) eight[h][i] = from < cloth ? at(normal, 12 * from + 4 * i + lane.j) : Eight{0, 0, 0, 0};
         }
         UNROLL for (u32 h = 0; h < 2; h++) {
@@ -496,6 +510,7 @@ FN void fused_finish(const Buffers& buffers, Place place) {
     const auto pool = whole<u64>(buffers.buffer[1]);
     const auto direction = whole<f32>(buffers.buffer[2]);
     const auto stat = whole<f32>(buffers.buffer[3]);
+    const u32 parts = parts_of(stat);
     const auto numbers = whole<f32>(buffers.buffer[4]);
     const auto raw = whole<f32>(buffers.buffer[5]);
     // While its second number is not zero nothing moves, and the optimizer's memory stays as it is.
@@ -513,9 +528,9 @@ FN void fused_finish(const Buffers& buffers, Place place) {
     f32 scale[3];
     UNROLL for (u32 axis = 0; axis < 3; axis++) {
         const f32 z = altogether(y * at(numbers, SCALE_SECOND + 4 * n + axis), Adding(), by_warp, lane) + at(numbers, SCALE_SECOND_BIAS + axis);
-        const f32 moved = most(at(stat, 3 * PARTS + axis) + (2.f * tangent_h(z * 0.5f) - 1.f), MIN_LOG_SCALE);
+        const f32 moved = most(at(stat, 3 * parts + axis) + (2.f * tangent_h(z * 0.5f) - 1.f), MIN_LOG_SCALE);
         if (remembers && place.group.x == 0 && n == axis) at(state, axis) = moved;
-        scale[axis] = exponential(remembers ? moved : at(stat, 3 * PARTS + axis));
+        scale[axis] = exponential(remembers ? moved : at(stat, 3 * parts + axis));
     }
     UNROLL for (u32 v = place.group.x * 512 + n; v < (place.group.x + 1) * 512; v += LANES) {
         if (v >= cloth) break;

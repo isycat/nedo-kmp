@@ -1,0 +1,84 @@
+package = com.isycat.nedo.gpu.cuda
+---
+// What the library uses of CUDA's driver interface, whose functions are looked up in the driver when it runs. Nothing of
+// NVIDIA's has to be there to build this.
+#include <stddef.h>
+#include <stdint.h>
+
+typedef int (*NedoCudaInit)(unsigned flags);
+typedef int (*NedoCudaDevice)(int *device, int number);
+typedef int (*NedoCudaName)(char *name, int room, int device);
+typedef int (*NedoCudaAttribute)(int *value, int attribute, int device);
+typedef int (*NedoCudaTotal)(size_t *bytes, int device);
+typedef int (*NedoCudaRetain)(void **context, int device);
+typedef int (*NedoCudaRelease)(int device);
+typedef int (*NedoCudaOfOne)(void *it);
+typedef int (*NedoCudaMakeStream)(void **stream, unsigned flags);
+typedef int (*NedoCudaLoad)(void **module, const void *image);
+typedef int (*NedoCudaFunction)(void **function, void *module, const char *name);
+typedef int (*NedoCudaGlobal)(uint64_t *address, size_t *bytes, void *module, const char *name);
+typedef int (*NedoCudaAllocate)(uint64_t *address, size_t bytes);
+typedef int (*NedoCudaFree)(uint64_t address);
+typedef int (*NedoCudaFill)(uint64_t address, unsigned char byte, size_t count, void *stream);
+typedef int (*NedoCudaWrite)(uint64_t to, const void *from, size_t bytes, void *stream);
+typedef int (*NedoCudaWriteNow)(uint64_t to, const void *from, size_t bytes);
+typedef int (*NedoCudaCopy)(uint64_t to, uint64_t from, size_t bytes, void *stream);
+typedef int (*NedoCudaRead)(void *to, uint64_t from, size_t bytes, void *stream);
+typedef int (*NedoCudaReadNow)(void *to, uint64_t from, size_t bytes);
+typedef int (*NedoCudaAllocateHost)(void **memory, size_t bytes);
+typedef int (*NedoCudaMakeEvent)(void **event, unsigned flags);
+typedef int (*NedoCudaRecord)(void *event, void *stream);
+typedef int (*NedoCudaElapsed)(float *milliseconds, void *before, void *after);
+typedef int (*NedoCudaLaunch)(
+    void *function, unsigned x, unsigned y, unsigned z, unsigned a, unsigned b, unsigned c, unsigned shared, void *stream,
+    void **parameters, void **extra
+);
+
+// CUDA_KERNEL_NODE_PARAMS_v2.
+typedef struct {
+    void *function;
+    unsigned grid[3], block[3], shared;
+    void **parameters, **extra;
+    void *kernel, *context;
+} NedoCudaKernelNode;
+
+// One side of a CUDA_MEMCPY3D, and the whole.
+typedef struct {
+    size_t x, y, z, level;
+    int type;
+    void *host;
+    uint64_t device;
+    void *array, *reserved;
+    size_t pitch, height;
+} NedoCudaSide;
+typedef struct {
+    NedoCudaSide from, to;
+    size_t width, height, depth;
+} NedoCudaCopyNode;
+
+// CUgraphNodeParams, for a conditional node.
+typedef struct {
+    int type, reserved[3];
+    uint64_t handle;
+    int condition;
+    unsigned size;
+    void **bodies;
+    void *context;
+    uint64_t rest[26];
+} NedoCudaConditionalNode;
+
+_Static_assert(sizeof(NedoCudaKernelNode) == 72, "as the driver has it");
+_Static_assert(sizeof(NedoCudaCopyNode) == 200, "as the driver has it");
+_Static_assert(sizeof(NedoCudaConditionalNode) == 256, "as the driver has it");
+
+typedef int (*NedoCudaMakeGraph)(void **graph, unsigned flags);
+typedef int (*NedoCudaAddKernel)(void **node, void *graph, void *const *before, size_t count, const NedoCudaKernelNode *kernel);
+typedef int (*NedoCudaAddCopy)(
+    void **node, void *graph, void *const *before, size_t count, const NedoCudaCopyNode *copy, void *context
+);
+typedef int (*NedoCudaMakeHandle)(uint64_t *handle, void *graph, void *context, unsigned value, unsigned flags);
+typedef int (*NedoCudaAddNode)(
+    void **node, void *graph, void *const *before, const void *edges, size_t count, NedoCudaConditionalNode *conditional
+);
+typedef int (*NedoCudaInstantiate)(void **replayed, void *graph, unsigned long long flags);
+typedef int (*NedoCudaReplay)(void *replayed, void *stream);

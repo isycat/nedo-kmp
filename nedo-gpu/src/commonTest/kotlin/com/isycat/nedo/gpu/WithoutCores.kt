@@ -25,12 +25,14 @@ internal data class WithoutCores(private val bits: Int) : MatrixCores {
 /** [gpu] as if it had no cores for multiplying matrices. */
 internal class WithoutTheCores(gpu: Gpu) : Gpu by gpu {
     override val matrixCores: Set<Int> = emptySet()
-    override val keepsProducts: Boolean = false
+    override val runsFused: Boolean = false
+    override val multiplies: Set<Products> = emptySet()
 }
 
 /** [gpu] as if it knew no 16-bit floats, so that the network is worked in 32 bits throughout, as on the processor. */
 internal class WithoutHalves(gpu: Gpu) : Gpu by gpu {
     override val halves: Boolean = false
     override val matrixCores: Set<Int> = emptySet()
-    override val keepsProducts: Boolean = false
+    override val runsFused: Boolean = false
+    override val multiplies: Set<Products> = emptySet()
 }

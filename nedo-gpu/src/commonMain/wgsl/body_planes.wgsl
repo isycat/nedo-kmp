@@ -80,9 +80,9 @@ fn squared_distance(x: Point, face: u32) -> f32 {
 // none. The one that was
 // nearest to vertex v last time is measured first. It is most often still nearest or next to it, and a triangle whose
 // ball is further away than what has been found is then passed over. That changes how long it takes, not what is found.
-fn nearest(x: Point, v: u32, going: vec3<f32>) -> array<u32, PARTS> {
-    var best: array<f32, PARTS>;
-    var hit: array<u32, PARTS>;
+fn nearest(x: Point, v: u32, going: vec3<f32>) -> array<u32, PART_ROOM> {
+    var best: array<f32, PART_ROOM>;
+    var hit: array<u32, PART_ROOM>;
     var worst = 0.0;
     // A cell lists the triangles within reach of any point in it. A vertex that goes no further than half the reach sees
     // enough from where it is. One that goes further looks along its way as well, or it would be past the body before it is seen.

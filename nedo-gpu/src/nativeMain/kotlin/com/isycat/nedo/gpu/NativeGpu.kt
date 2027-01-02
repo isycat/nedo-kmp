@@ -29,8 +29,11 @@ internal class Card(
     val matrixCores: Set<Int>,
     val addsFloats: Boolean,
     val team: Int,
-    val keepsProducts: Boolean,
     val room: Room,
+    /** See [Gpu.multiplies]. */
+    val multiplies: Set<Products> = emptySet(),
+    /** Whether a program has to say how large its subgroups are. */
+    val pins: Boolean = false,
 )
 
 /** How much a program may hold: bytes in a buffer, bytes a workgroup shares, and buffers at once. */
@@ -51,7 +54,6 @@ internal class NativeGpu(
     override val workgroupMemory: Int = card.room.workgroupMemory
     override val addsFloats: Boolean = card.addsFloats
     override val team: Int = card.team
-    override val keepsProducts: Boolean = card.keepsProducts
     override val buffersAtOnce: Int = card.room.buffersAtOnce
     internal val queue: WGPUQueue = checkNotNull(nedo_wgpuDeviceGetQueue(device))
 
@@ -108,13 +110,12 @@ internal class NativeGpu(
         layout.bindGroupLayouts = alloc<WGPUBindGroupLayoutVar>().also { it.value = groupLayout }.ptr
         val pipelineLayout = checkNotNull(nedo_wgpuDeviceCreatePipelineLayout(device, layout.ptr))
         nedo_wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation)
-        val ahead = Ahead.of(code)
-        val shader = if (ahead == null) shader(label, code) else shader(label, ahead)
+        val shader = shader(label, code)
         val descriptor = alloc<WGPUComputePipelineDescriptor>()
         text(descriptor.label, label)
         descriptor.layout = pipelineLayout
         descriptor.compute.module = shader
-        text(descriptor.compute.entryPoint, if (ahead == null) entry else "main")
+        text(descriptor.compute.entryPoint, entry)
         val pipeline = checkNotNull(nedo_wgpuDeviceCreateComputePipeline(device, descriptor.ptr))
         rejection()?.let { error("The GPU rejected the program $label: $it") }
         nedo_wgpuShaderModuleRelease(shader)
@@ -132,14 +133,6 @@ internal class NativeGpu(
         // Every loop of the library's programs ends, so none is given a counter that would end it.
         val checks = WGPUShaderRuntimeChecks_BoundsChecks
         return checkNotNull(nedo_wgpuDeviceCreateShaderModuleTrusted(device, module.ptr, checks))
-    }
-
-    private fun MemScope.shader(label: String, ahead: Ahead): WGPUShaderModule = ahead.words().usePinned { words ->
-        val module = alloc<WGPUShaderModuleDescriptorSpirV>()
-        text(module.label, label)
-        module.sourceSize = words.get().size.convert()
-        module.source = words.addressOf(0).reinterpret()
-        checkNotNull(nedo_wgpuDeviceCreateShaderModuleSpirV(device, module.ptr))
     }
 
     /** Ends the watch for what the GPU rejects that [compile] began, and gives what it said, if it rejected anything. */
