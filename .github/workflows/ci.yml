@@ -1,12 +1,12 @@
 name: CI
 
-# Every push to main and every pull request: builds and tests on Linux, Windows and macOS, and for the web.
+# Every push to dev or main and every pull request: builds and tests on Linux, Windows and macOS, and for the web.
 # A tag release-<v> on a commit of main does the same, and then publishes com.isycat:nedo-* as <v> to https://repo.isycat.com.
 # Nothing else publishes. Only the job for releases, in the environment "release", sees the publishing token.
 
 on:
   push:
-    branches: [ main ]
+    branches: [ dev, main ]
     tags: [ 'release-*' ]
   pull_request:
 
