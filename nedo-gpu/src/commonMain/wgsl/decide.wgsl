@@ -58,7 +58,7 @@ fn decide_on(is_asked: bool) {
             control[CONTROL_TURNS + band] = 0u;
         }
     }
-    var looking = groups_of(SEEKERS, scene.points) + groups_of(SEEKERS, scene.edges);
+    var looking = groups_of(SEEKERS, scene.points) + groups_of(SEEKERS, (scene.edges + BESIDE - 1u) / BESIDE);
     if (few) {
         control[CONTROL_FEW_SEARCHES] += 1u;
         // What is found goes behind the pairs of the last search for all.

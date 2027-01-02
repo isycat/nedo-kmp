@@ -251,7 +251,7 @@ internal class GpuSearch(
         OVER_POINTS -> groups(mesh.vertexCount)
         OVER_PRIMITIVES -> groups(maxOf(mesh.faceCount + mesh.edgeCount, mesh.vertexCount))
         OVER_CELLS -> groups(cells, Scan.BLOCK)
-        OVER_SEEKERS -> groups(mesh.vertexCount, seekers) + groups(mesh.clothEdgeCount, seekers)
+        OVER_SEEKERS -> groups(mesh.vertexCount, seekers) + groups(groups(mesh.clothEdgeCount, BESIDE), seekers)
         OVER_STRIDES -> striders
         else -> 2 * groups(pairLimit, SORTERS)
     }
@@ -531,6 +531,9 @@ internal class GpuSearch(
         /** Invocations in a workgroup, those that look for one seeker where a GPU has no teams, and those that sort pairs. */
         private const val GROUP = 64
         private const val LOOKING = 32
+
+        /** How many edges look together. See seekers.wgsl. */
+        private const val BESIDE = 4
         private const val SORTERS = 256
 
         /** The bit of a pair's second number that says the pair pushes apart. */

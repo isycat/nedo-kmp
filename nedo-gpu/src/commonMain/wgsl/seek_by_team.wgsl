@@ -10,41 +10,67 @@ fn team_of(me: Lane) -> u32 {
     return me.team;
 }
 
-// The places this lane has found and not written yet, the last one first, and how many.
+// Teams look each for themselves, so what one does is no matter to the other.
+fn agreed(wants: bool, me: Lane) -> bool {
+    return wants;
+}
+
+// The places this lane has found and not written yet, the last one first, and how many. The highest bits of each say which
+// of the seeker's found it, and `pairs` is how many pairs that makes.
 const HELD: u32 = 4u;
+const WHO: u32 = 28u;
 var<private> kept: vec4<u32>;
 var<private> held: u32;
+var<private> pairs: u32;
+
+fn keep(at: u32, who: u32) {
+    kept = vec4<u32>(at | (who << WHO), kept.xyz);
+    held++;
+    pairs += countOneBits(who);
+}
 
 fn hold(all: vec3<u32>) {
     for (var nth = 0u; nth < 3u; nth++) {
         if (all[nth] != NOTHING) {
-            kept = vec4<u32>(all[nth], kept.xyz);
-            held++;
+            keep(all[nth], 1u);
         }
     }
 }
 
+// Writes the pairs of one place from `first` on, and says where the next ones go.
+fn write_kept(seeker: Seeker, first: u32, one: u32) -> u32 {
+    var place = first;
+    for (var who = 0u; who < BESIDE; who++) {
+        if (((one >> (WHO + who)) & 1u) != 0u) {
+            write(seeker, place, seeker.name + who, one & ((1u << WHO) - 1u));
+            place++;
+        }
+    }
+    return place;
+}
+
 // Writes what the team holds back.
 fn give(seeker: Seeker, me: Lane) {
-    let end = subgroupInclusiveAdd(held);
+    let end = subgroupInclusiveAdd(pairs);
     let all = subgroupBroadcast(end, TEAM - 1u);
     if (all == 0u) {
         return;
     }
-    let first = take_places(all, seeker.counted, me) + end - held;
+    var place = take_places(all, seeker.counted, me) + end - pairs;
     if (held > 0u) {
-        write(seeker, first, seeker.name, kept.x);
+        place = write_kept(seeker, place, kept.x);
     }
     if (held > 1u) {
-        write(seeker, first + 1u, seeker.name, kept.y);
+        place = write_kept(seeker, place, kept.y);
     }
     if (held > 2u) {
-        write(seeker, first + 2u, seeker.name, kept.z);
+        place = write_kept(seeker, place, kept.z);
     }
     if (held > 3u) {
-        write(seeker, first + 3u, seeker.name, kept.w);
+        place = write_kept(seeker, place, kept.w);
     }
     held = 0u;
+    pairs = 0u;
 }
 
 // The rows of one group of cells in two numbers, so that a lane has room for those of all four groups. No grid has more
@@ -127,12 +153,14 @@ fn look(seeker: Seeker, grid: Grid, me: Lane) {
                 }
             }
             let at = place + subgroupShuffle(shift, lane);
-            if (place < places && is_near(seeker, at)) {
-                if (seeker.kind == NOT_FEW) {
-                    kept = vec4<u32>(at, kept.xyz);
-                    held++;
-                } else {
-                    hold(taken(seeker, at));
+            if (place < places) {
+                let who = near_ones(seeker, at);
+                if (who != 0u) {
+                    if (seeker.kind == NOT_FEW) {
+                        keep(at, who);
+                    } else {
+                        hold(taken(seeker, at));
+                    }
                 }
             }
             if (subgroupAny(held >= most)) {
@@ -148,6 +176,7 @@ fn look_for(seeker: Seeker, is_there: bool, grid: Grid, me: Lane) {
         return;
     }
     held = 0u;
+    pairs = 0u;
     look(seeker, grid, me);
     give(seeker, me);
 }

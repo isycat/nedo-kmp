@@ -22,10 +22,27 @@ var<workgroup> run_ends: array<atomic<u32>, SEEKERS>;
 var<workgroup> run_first: array<array<u32, RUNS + 1u>, SEEKERS>;
 var<workgroup> run_shift: array<array<u32, RUNS>, SEEKERS>;
 
-// What the workgroup found: places in the order of cells, with the bit SECOND set for its second seeker. All of them take their
+// Whether any team of the workgroup wants something, since all of its lanes go the same way.
+var<workgroup> wanted: array<u32, SEEKERS>;
+
+fn agreed(wants: bool, me: Lane) -> bool {
+    if (me.index % LANES == 0u) {
+        wanted[team_of(me)] = u32(wants);
+    }
+    let all = workgroupUniformLoad(&wanted);
+    var any_wants = false;
+    for (var team = 0u; team < SEEKERS; team++) {
+        any_wants = any_wants || all[team] != 0u;
+    }
+    return any_wants;
+}
+
+// What the workgroup found: places in the order of cells, with the bit SECOND set for its second seeker, and in the two bits below which
+// of those that look together found it. All of them take their
 // places in the list at once, because every workgroup takes them from the same number.
 const FOUND: u32 = 128u;
 const SECOND: u32 = 0x80000000u;
+const WHO: u32 = 29u;
 var<workgroup> found: array<u32, FOUND>;
 var<workgroup> finds: atomic<u32>;
 // Who the workgroup's seekers are.
@@ -34,28 +51,33 @@ var<workgroup> seeker_names: array<u32, SEEKERS>;
 // Where the workgroup's pairs start in the list.
 var<workgroup> first_found: u32;
 
-fn find(seeker: Seeker, team: u32, at: u32) {
+fn find(seeker: Seeker, team: u32, at: u32, who: u32) {
     let turn = atomicAdd(&finds, 1u);
     if (turn < FOUND) {
-        found[turn] = at | (team * SECOND);
+        found[turn] = at | (team * SECOND) | (who << WHO);
     } else {
-        write(seeker, atomicAdd(&control[seeker.counted], 1u), seeker.name, at);
+        write(seeker, atomicAdd(&control[seeker.counted], 1u), seeker.name + who, at);
     }
 }
 
 // Compares the seeker's box with that at one place.
 fn compare(seeker: Seeker, team: u32, at: u32) {
-    if (!is_near(seeker, at)) {
+    let near = near_ones(seeker, at);
+    if (near == 0u) {
         return;
     }
     if (seeker.kind == NOT_FEW) {
-        find(seeker, team, at);
+        for (var who = 0u; who < BESIDE; who++) {
+            if (((near >> who) & 1u) != 0u) {
+                find(seeker, team, at, who);
+            }
+        }
         return;
     }
     let all = taken(seeker, at);
     for (var nth = 0u; nth < 3u; nth++) {
         if (all[nth] != NOTHING) {
-            find(seeker, team, all[nth]);
+            find(seeker, team, all[nth], 0u);
         }
     }
 }
@@ -159,6 +181,9 @@ fn look_for(seeker: Seeker, is_there: bool, grid: Grid, me: Lane) {
         if (turn >= count) {
             break;
         }
-        write(seeker, first_found + turn, seeker_names[found[turn] / SECOND], found[turn] % SECOND);
+        let one = found[turn];
+        write(seeker, first_found + turn, seeker_names[one / SECOND] + ((one >> WHO) & 3u), one & ((1u << WHO) - 1u));
     }
+    // Another seeker may come next.
+    workgroupBarrier();
 }

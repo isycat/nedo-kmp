@@ -35,6 +35,9 @@ fn level(v: u32) -> u32 {
 // What a seeker of a search for only a few is, or NOT_FEW in one for all.
 const NOT_FEW: u32 = 3u;
 
+// How many edges may lie across, in cells, and still look together.
+const NEAR_CELLS: f32 = 4.0;
+
 // Who looks: its name in the pairs it finds, the count its pairs are numbered by, its vertices, twice the same for a
 // vertex, whether it belongs to the cloth, its box in units, and the first place in the order of cells it looks at. Then
 // what is_near compares: how far it looks in units, and where its box ends along each axis and how long it is once grown by that.
@@ -135,6 +138,58 @@ fn write(seeker: Seeker, place: u32, name: u32, other: u32) {
         candidates[place + select(0u, scene.candidate_room, seeker.counted == CONTROL_EDGE_CANDIDATES)] =
             select(vec2<u32>(name, other), vec2<u32>(other, name), is_turned);
     }
+}
+
+// Edges next to each other in the order of cells are near each other in space too, and would look through nearly the same cells. So
+// BESIDE of them look together, as one seeker around them all. What is near that is compared with the box of each, which needs no more reading.
+// Where such edges are far from each other after all, as where one row of cells ends and the next one starts, each looks alone.
+//
+// The places of a seeker that is more than one, and how many of its first ones are there: 1 for any other.
+struct Box {
+    top: vec3<u32>,
+    around: vec3<u32>,
+    ends: vec2<u32>,
+}
+
+var<private> first_box: Box;
+var<private> second_box: Box;
+var<private> third_box: Box;
+var<private> fourth_box: Box;
+var<private> beside: u32;
+
+fn box_of(seeker: Seeker) -> Box {
+    return Box(seeker.top, seeker.around, seeker.ends);
+}
+
+fn is_near_box(reach: i32, box: Box, x_side: u32, side: vec2<u32>, corners: vec2<u32>) -> bool {
+    let x = gap(reach, box.top.x, box.around.x, x_side);
+    let y = gap(reach, box.top.y, box.around.y, side.x);
+    let z = gap(reach, box.top.z, box.around.z, side.y);
+    return max(x, max(y, z)) <= reach && x * x + y * y + z * z <= reach * reach
+        && !(any(box.ends == corners) || any(box.ends == corners.yx));
+}
+
+// Which of the seeker's are near what is at one place, a bit for each. For one alone that is its first.
+fn near_ones(seeker: Seeker, at: u32) -> u32 {
+    if (beside == 1u) {
+        return u32(is_near(seeker, at));
+    }
+    let x_side = ends[at];
+    if (gap(seeker.reach, seeker.top.x, seeker.around.x, x_side) > seeker.reach) {
+        return 0u;
+    }
+    let side = sides[at];
+    if (max(gap(seeker.reach, seeker.top.y, seeker.around.y, side.x), gap(seeker.reach, seeker.top.z, seeker.around.z, side.y)) > seeker.reach) {
+        return 0u;
+    }
+    let corners = names[at].xy;
+    // Each pair is found by the one of its edges that comes first, and that goes among the seeker's own too.
+    let after = at - seeker.name;
+    let there = ((1u << min(after, beside)) - 1u);
+    return there & (u32(is_near_box(seeker.reach, first_box, x_side, side, corners))
+        | (u32(is_near_box(seeker.reach, second_box, x_side, side, corners)) << 1u)
+        | (u32(is_near_box(seeker.reach, third_box, x_side, side, corners)) << 2u)
+        | (u32(is_near_box(seeker.reach, fourth_box, x_side, side, corners)) << 3u));
 }
 
 // Whether what is at one place in the order of cells is near the seeker, and none of its own.
@@ -248,6 +303,7 @@ fn seek_few(number_of_group: u32, me: Lane) {
         looking_as = number_of_group;
         looked_for = vec4<u32>(all, min(groups_looking(), groups_of_seekers(14u * atomicLoad(&control[CONTROL_FEW])) + 3u));
     }
+    beside = 1u;
     let all = workgroupUniformLoad(&looked_for);
     let group = workgroupUniformLoad(&looking_as);
     if (group >= all.w) {
@@ -279,7 +335,6 @@ fn seek_few(number_of_group: u32, me: Lane) {
         }
         seeker.kind = kind;
         look_for(seeker, is_there, grid, me);
-        workgroupBarrier();
     }
 }
 
@@ -289,7 +344,40 @@ fn groups_of_seekers(count: u32) -> u32 {
 
 // How many workgroups a search for all has.
 fn groups_looking() -> u32 {
-    return groups_of_seekers(scene.points) + groups_of_seekers(scene.edges);
+    return groups_of_seekers(scene.points) + groups_of_seekers((scene.edges + BESIDE - 1u) / BESIDE);
+}
+
+// Looks for what is near the edges from one place on, which are together when they are near each other.
+fn seek_edges(first: u32, me: Lane) {
+    let end = scene.all_faces + scene.edges;
+    let is_there = first < end;
+    let count = min(BESIDE, max(end, first + 1u) - first);
+    let a = edge_seeker(first);
+    let b = edge_seeker(min(first + 1u, end - 1u));
+    let c = edge_seeker(min(first + 2u, end - 1u));
+    let d = edge_seeker(min(first + 3u, end - 1u));
+    let low = min(min(a.low, b.low), min(c.low, d.low));
+    let high = max(max(a.high, b.high), max(c.high, d.high));
+    let across = high - low;
+    let apart = f32(max(across.x, max(across.y, across.z))) * UNIT > NEAR_CELLS * scene.edge_cell;
+    let grid = edge_grid();
+    if (!agreed(apart && is_there, me)) {
+        var all = seeker_of(first, CONTROL_EDGE_CANDIDATES, vec2<u32>(NOTHING), true, low, high, first + 1u);
+        first_box = box_of(a);
+        second_box = box_of(b);
+        third_box = box_of(c);
+        fourth_box = box_of(d);
+        beside = count;
+        if (count == 1u) {
+            all = a;
+        }
+        look_for(all, is_there, grid, me);
+        return;
+    }
+    beside = 1u;
+    for (var nth = 0u; nth < BESIDE; nth++) {
+        look_for(edge_seeker(min(first + nth, end - 1u)), first + nth < end, grid, me);
+    }
 }
 
 // The first workgroups look for the vertices, and the others for the edges.
@@ -301,19 +389,11 @@ fn seek(@builtin(global_invocation_id) id: vec3<u32>, me: Lane) {
         return;
     }
     let vertex_groups = groups_of_seekers(scene.points);
-    var seeker: Seeker;
-    var grid: Grid;
-    var is_there: bool;
     if (group < vertex_groups) {
         let v = group * SEEKERS + team_of(me);
-        seeker = vertex_seeker(v);
-        grid = face_grid();
-        is_there = v < scene.points;
+        beside = 1u;
+        look_for(vertex_seeker(v), v < scene.points, face_grid(), me);
     } else {
-        let edge = (group - vertex_groups) * SEEKERS + team_of(me);
-        seeker = edge_seeker(scene.all_faces + edge);
-        grid = edge_grid();
-        is_there = edge < scene.edges;
+        seek_edges(scene.all_faces + BESIDE * ((group - vertex_groups) * SEEKERS + team_of(me)), me);
     }
-    look_for(seeker, is_there, grid, me);
 }

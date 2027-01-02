@@ -149,6 +149,8 @@ const OVER_PRIMITIVES: u32 = 1u;
 const OVER_CELLS: u32 = 2u;
 const CELLS_A_GROUP: u32 = 4096u;
 const OVER_SEEKERS: u32 = 3u;
+// How many edges look together.
+const BESIDE: u32 = 4u;
 const PAIRS_A_GROUP: u32 = 256u;
 const OVER_PAIRS: u32 = 4u;
 const OVER_STRIDES: u32 = 5u;
