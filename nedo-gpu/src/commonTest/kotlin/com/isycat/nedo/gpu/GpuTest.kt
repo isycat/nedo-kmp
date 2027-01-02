@@ -40,6 +40,33 @@ class GpuTest {
         counts.close()
     }
 
+    /** More kinds of work than are kept to be handed over again, each of them over and over, while what came before may still run. */
+    @Test
+    fun workThatComesAgainReadsWhatWasWrittenSince(): GpuTestResult = gpuTest { gpu ->
+        val source = gpu.buffer("source", 4L * WORKGROUP)
+        val program = gpu.program("doubling", Shaders.DOUBLING, "double", listOf(Slot.READ, Slot.WRITE))
+        val targets = List(10) { gpu.buffer("target", 4L * WORKGROUP) }
+        val bound = targets.map { gpu.bindings(program, listOf(source, it)) }
+        repeat(4) { round ->
+            // Work with memory that is gone right after is none that comes again.
+            val passing = gpu.buffer("passing", 4L * WORKGROUP)
+            val once = gpu.bindings(program, listOf(source, passing))
+            for ((kind, bindings) in (bound + bound.take(3) + once).withIndex()) {
+                gpu.write(source, FloatArray(WORKGROUP) { 100f * round + kind })
+                val encoder = gpu.encoder()
+                encoder.run(program, bindings, 1)
+                encoder.submit()
+            }
+            once.close()
+            passing.close()
+            for ((kind, target) in targets.withIndex()) {
+                val last = if (kind < 3) bound.size + kind else kind
+                assertContentEquals(FloatArray(WORKGROUP) { 2 * (100f * round + last) }, gpu.floats(target, WORKGROUP))
+            }
+        }
+        (bound + targets + source).forEach { it.close() }
+    }
+
     private companion object {
         val COUNTING = """
             @group(0) @binding(0) var<storage, read_write> counts: array<atomic<u32>>;

@@ -35,6 +35,7 @@ internal class VulkanGpu(
     override val multiplies: Set<Products> = card.multiplies
     override val buffersAtOnce: Int = card.room.buffersAtOnce
     override val leavesOut: Boolean = calls.commands.onlyIf != null
+    private val replay = VulkanReplay(work)
     private val programs = ProgramCache<VulkanProgram>()
     private val makers = VulkanPrograms(device, calls, card.pins, card.team, words)
 
@@ -61,7 +62,7 @@ internal class VulkanGpu(
         return VulkanBindings(set, buffers, program.slots) { work.afterwards(free) }
     }
 
-    override fun encoder(): GpuEncoder = VulkanEncoder(work)
+    override fun encoder(): GpuEncoder = replay.encoder()
 
     override fun read(buffer: GpuBuffer, count: Int, offset: Long, done: (FloatArray) -> Unit) {
         readBytes(buffer, 4L * count, offset) { seen ->
@@ -110,9 +111,8 @@ internal class VulkanBindings(val set: VkDescriptorSet, buffers: List<GpuBuffer>
  * Records work straight into Vulkan's commands. A run waits for those before it only where it uses what one of them
  * writes, or writes what one of them uses.
  */
-internal class VulkanEncoder(private val work: VulkanWork) : GpuEncoder {
+internal class VulkanEncoder(private val work: VulkanWork, val commands: VkCommandBuffer = work.commands()) : GpuEncoder {
     private val calls = work.calls
-    val commands: VkCommandBuffer = work.commands()
 
     /** What has been written and read since the last barrier, and by what else than programs. */
     private val written = HashSet<GpuBuffer>()

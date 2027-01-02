@@ -24,7 +24,7 @@ internal class VulkanWork(private val device: VkDevice, calls: DeviceCalls, fami
     val memory: VulkanMemory = VulkanMemory(device, calls, kinds, ::afterwards)
 
     /** What was handed over together: its commands, and what to do once they have run. */
-    private class Batch(val fence: VkFence, val commands: List<VkCommandBuffer>, val after: ArrayList<() -> Unit>)
+    private class Batch(val fence: VkFence, val spent: List<VkCommandBuffer>, val after: ArrayList<() -> Unit>)
 
     private val running = ArrayDeque<Batch>()
     private val idle = ArrayList<VkCommandBuffer>()
@@ -60,8 +60,8 @@ internal class VulkanWork(private val device: VkDevice, calls: DeviceCalls, fami
         }
     }
 
-    /** New commands, open for recording, that wait for all that comes before them. */
-    fun commands(): VkCommandBuffer = memScoped {
+    /** New commands, open for recording, that wait for all that comes before them. Only those to be handed over [again] may be so, also while they still run. */
+    fun commands(again: Boolean = false): VkCommandBuffer = memScoped {
         val commands = idle.removeLastOrNull() ?: run {
             val info = alloc<VkCommandBufferAllocateInfo>()
             info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO
@@ -74,7 +74,7 @@ internal class VulkanWork(private val device: VkDevice, calls: DeviceCalls, fami
         }
         val info = alloc<VkCommandBufferBeginInfo>()
         info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO
-        info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+        info.flags = if (again) VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT else VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
         calls.begin(commands, info.ptr).orFail("begin commands")
         barrier(commands)
         commands
@@ -130,11 +130,18 @@ internal class VulkanWork(private val device: VkDevice, calls: DeviceCalls, fami
             calls.copy(commands, from.vk, to.vk, 1u, region.ptr)
         }
 
-    /** Hands [commands] over, behind what was written before now. [then] is called from [poll] once they have run. */
-    fun submit(commands: VkCommandBuffer, then: (() -> Unit)? = null): Unit = memScoped {
-        val all = listOfNotNull(writes, commands)
+    /** Makes room of [commands] that are not handed over any more, once they have run. */
+    fun drop(commands: VkCommandBuffer): Unit = afterwards { idle.add(commands) }
+
+    /**
+     * Hands [commands] over, behind what was written before now. [then] is called from [poll] once they have run. Those handed over [again] were
+     * ended before and stay as they are, until [drop].
+     */
+    fun submit(commands: VkCommandBuffer, again: Boolean = false, then: (() -> Unit)? = null): Unit = memScoped {
+        if (!again) calls.end(commands).orFail("finish commands")
+        val before = writes?.also { calls.end(it).orFail("finish what was written") }
         writes = null
-        all.forEach { calls.end(it).orFail("finish commands") }
+        val all = listOfNotNull(before, commands)
         val fence = idleFences.removeLastOrNull() ?: run {
             val info = alloc<VkFenceCreateInfo>()
             info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
@@ -149,7 +156,7 @@ internal class VulkanWork(private val device: VkDevice, calls: DeviceCalls, fami
         info.commandBufferCount = all.size.convert()
         info.pCommandBuffers = array
         calls.submit(queue, 1u, info.ptr, fence).orFail("hand work to the GPU")
-        val batch = Batch(fence, all, after)
+        val batch = Batch(fence, if (again) listOfNotNull(before) else all, after)
         after = ArrayList()
         then?.let { batch.after.add(it) }
         running.addLast(batch)
@@ -168,7 +175,7 @@ internal class VulkanWork(private val device: VkDevice, calls: DeviceCalls, fami
             }
             running.removeFirst()
             waiting--
-            idle.addAll(batch.commands)
+            idle.addAll(batch.spent)
             idleFences.add(batch.fence)
             batch.after.forEach { it() }
         }
