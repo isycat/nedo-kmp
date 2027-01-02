@@ -29,13 +29,8 @@ internal data class MatrixPrograms(val products: Products) : NetworkKind {
     }
 }
 
-private class RegisterNetwork(
-    optimizer: GpuOptimizer,
-    trained: OptimizerWeights,
-    graph: IntRows,
-    encode: Ahead,
-    update: Ahead,
-) : GpuNetwork {
+private class RegisterNetwork(optimizer: GpuOptimizer, trained: OptimizerWeights, graph: IntRows, encode: Ahead, update: Ahead) :
+    GpuNetwork {
     private val gpu = optimizer.make.gpu
     private val memory = ArrayList<GpuBuffer>()
     private val passes: List<Pass>

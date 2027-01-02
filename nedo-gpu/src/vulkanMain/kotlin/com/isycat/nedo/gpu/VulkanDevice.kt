@@ -277,18 +277,8 @@ private class Candidate(
             val least = sizes.minSubgroupSize.toInt()
             val most = sizes.maxSubgroupSize.toInt()
             val pins = least < most && wishes.pins && sizes.requiredSubgroupSizeStages and VK_SHADER_STAGE_COMPUTE_BIT != 0u
-            val keeps = ahead && wishes.keepsProductsOfNvidia(cores)
-            val multiplies = Products.entries.filter { products ->
-                // Flexible dimensions mean that the device cuts larger matrices up by itself.
-                val cuts = keeps && wishes.products.cooperativeMatrixFlexibleDimensions == TRUE
-                val has = cuts || matrices[if (products == Products.PLAIN_8) 8 else MatrixCores.SIDE].orEmpty().size == KINDS_OF_SUMS
-                val lanesFit = if (pins) products.lanes in least..most else least == most && most in 1..products.lanes
-                ahead && has && lanesFit && limits.maxComputeSharedMemorySize.toInt() >= MatrixPrograms.SHARED && when (products) {
-                    Products.NVIDIA -> keeps
-                    Products.ANY_MAKER -> wishes.keepsProductsOfAnyMaker
-                    else -> true
-                }
-            }.toSet()
+            val shares = limits.maxComputeSharedMemorySize.toInt()
+            val multiplies = if (ahead && shares >= MatrixPrograms.SHARED) multiplies(wishes, matrices, least..most, pins) else emptySet()
             val card = Card(
                 "Vulkan, directly (${properties.properties.deviceName.toKString()})",
                 type == VK_PHYSICAL_DEVICE_TYPE_CPU,
@@ -298,13 +288,29 @@ private class Candidate(
                 if (teams.canWork()) teamOf(least, most, pins) else 0,
                 Room(
                     minOf(limits.maxStorageBufferRange.toULong(), three.maxMemoryAllocationSize, Long.MAX_VALUE.toULong()).toLong(),
-                    limits.maxComputeSharedMemorySize.toInt(),
+                    shares,
                     minOf(limits.maxPerStageDescriptorStorageBuffers, limits.maxDescriptorSetStorageBuffers, MANY_BUFFERS).toInt(),
                 ),
                 multiplies,
                 pins,
             )
             Candidate(calls, device, family, type, card, limits.timestampPeriod, wishes.conditions.conditionalRendering == TRUE)
+        }
+
+        /** The ways of [Gpu.multiplies] for a device with [matrices], which runs [lanes] in step, and with [pins] as many of them as it is told. */
+        private fun multiplies(wishes: Wishes, matrices: Map<Int, Set<Int>>, lanes: IntRange, pins: Boolean): Set<Products> {
+            val keeps = wishes.keepsProductsOfNvidia(matrices[MatrixCores.SIDE].orEmpty())
+            // Flexible dimensions mean that the device cuts larger matrices up by itself.
+            val cuts = keeps && wishes.products.cooperativeMatrixFlexibleDimensions == TRUE
+            return Products.entries.filter { way ->
+                val has = cuts || matrices[if (way == Products.PLAIN_8) 8 else MatrixCores.SIDE].orEmpty().size == KINDS_OF_SUMS
+                val fits = if (pins) way.lanes in lanes else lanes.first == lanes.last && lanes.last in 1..way.lanes
+                has && fits && when (way) {
+                    Products.NVIDIA -> keeps
+                    Products.ANY_MAKER -> wishes.keepsProductsOfAnyMaker
+                    else -> true
+                }
+            }.toSet()
         }
 
         /** What [device] can do of all the library has a use for. */

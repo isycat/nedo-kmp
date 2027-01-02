@@ -17,10 +17,16 @@ import kotlinx.cinterop.value
 
 /**
  * Calls [done] before it returns. An NVIDIA card from the RTX 30 series on is used through CUDA, which is the fastest there and needs nothing but its driver,
- * unless the driver is too old for it. Null if there is no Vulkan or Metal to compute with either.
+ * unless the driver is too old for it. Any other GPU is used through Vulkan directly: only so can programs use its matrix cores to the full, and
+ * rely on how many invocations run in step. Null if there is no Vulkan or Metal to compute with either.
  */
 public actual fun openGpu(onProcessor: Boolean, onError: (String) -> Unit, done: (Gpu?) -> Unit): Unit =
-    done((if (onProcessor) null else nvidiaGpu()) ?: wgpuGpu(onProcessor, onError))
+    done((if (onProcessor) null else nvidiaGpu() ?: otherGpu()) ?: wgpuGpu(onProcessor, onError))
+
+/** The GPU through Vulkan directly, unless that is only the processor's stand-in for one. */
+private fun otherGpu(): Gpu? = directGpu(onProcessor = false)?.let { gpu ->
+    gpu.takeIf { !it.onProcessor }.also { if (it == null) gpu.close() }
+}
 
 /** Some GPUs allow more buffers at once than an `Int` holds, and no program uses as many as this. */
 private const val MANY_BUFFERS = 64u
