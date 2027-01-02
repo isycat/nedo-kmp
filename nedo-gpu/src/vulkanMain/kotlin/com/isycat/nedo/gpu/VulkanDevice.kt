@@ -263,7 +263,10 @@ private class Candidate(
             three.pNext = teams.ptr
             val sizes = alloc<VkPhysicalDeviceSubgroupSizeControlProperties>()
             sizes.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES
-            if (SIZES in extensions(calls, device)) teams.pNext = sizes.ptr
+            val driver = alloc<VkPhysicalDeviceDriverProperties>()
+            driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES
+            teams.pNext = driver.ptr
+            if (SIZES in extensions(calls, device)) driver.pNext = sizes.ptr
             calls.properties(device, properties.ptr)
             val limits = properties.properties.limits
             val family = family(calls, device)
@@ -271,7 +274,8 @@ private class Candidate(
             if (properties.properties.apiVersion < VERSION || lanes < LANES || family == null) return null
             val wishes = wishes(calls, device, proof)
             val type = properties.properties.deviceType
-            val matrices = if (wishes.multiplies) matrices(calls, device) else emptyMap()
+            val crashes = crashesOnMatrices(driver.driverID, properties.properties.driverVersion)
+            val matrices = if (wishes.multiplies && !crashes) matrices(calls, device) else emptyMap()
             val cores = matrices[MatrixCores.SIDE].orEmpty()
             val ahead = properties.properties.apiVersion >= VERSION_AHEAD && teams.canWork()
             val least = sizes.minSubgroupSize.toInt()
