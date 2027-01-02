@@ -134,36 +134,42 @@ The off column has the default settings, the on column the search distance of 8 
 
 ## Speed
 
-Milliseconds a time step, lower is better. On 30 December 2026 NeDO's own CUDA code and this port ran by turns on the same NVIDIA L4, on
-NeDO's own `two-layers` scene, with 5 proposals a step, 1,000 steps after 100 to warm up. Each number is the middle of
-the turns, with the lowest and highest behind it.
+Milliseconds a time step, lower is better. NeDO's own CUDA code and this port ran by turns on the same NVIDIA L4, on NeDO's own
+`two-layers` scene, with 5 proposals a step, 1,000 steps after 100 to warm up. Each number is the middle of the turns, with the
+lowest and highest behind it. The two sessions were on two machines, so compare only within a table.
 
-| First session | ms a step | against NeDO's CUDA |
+| 31 December 2026, NVIDIA L4 | ms a step | against NeDO's CUDA |
 | --- | --- | --- |
-| **NeDO's own code**, CUDA | 3.40 (3.35 to 3.46) | |
-| This port, Vulkan | **2.75** (2.72 to 2.77) | 19% less time |
-| This port, WebGPU outside a browser (wgpu on Vulkan) | **2.76** (2.72 to 2.79) | 19% less time |
-| This port through CUDA | 2.57 (2.56 to 2.57) | 24% less time |
+| **NeDO's own code**, CUDA | 3.49 (3.34 to 3.58) | |
+| This port, CUDA | **2.45** (2.44 to 2.46) | 30% less time |
+| This port in Chrome, network in 8-bit numbers | 4.69 (4.69 to 4.69) | 34% more time |
 
-| Second session | ms a step | against NeDO's CUDA |
+| 2 January 2027, NVIDIA L4 | ms a step | against NeDO's CUDA |
 | --- | --- | --- |
-| **NeDO's own code**, CUDA | 3.30 (3.28 to 3.30) | |
-| This port in Chrome 159, network in 8-bit numbers | 4.43 (4.39 to 4.43) | 34% more time |
-| This port in Chrome 159, network in 16-bit floats | 4.76 (4.72 to 4.76) | 44% more time |
+| **NeDO's own code**, CUDA | 3.39 (3.35 to 3.39) | |
+| This port, Vulkan with `VK_KHR_cooperative_matrix` | **2.92** (2.89 to 2.97) | 14% less time |
+| This port, WebGPU outside a browser (wgpu on Vulkan), the same extension | **2.96** (2.90 to 2.99) | 13% less time |
+| This port, Vulkan, matrix cores switched off | 4.07 (4.01 to 4.11) | 20% more time |
+| This port, WebGPU outside a browser, matrix cores switched off | 4.08 (4.04 to 4.13) | 20% more time |
 
 What to know before quoting these:
 
-- They are with `bodyAsPlanes` on, NeDO's own way for that scene. The default way does more and takes longer, and is not in the table.
-- One card and one scene, `two-layers`. They say nothing about other scenes, which have not been timed beside NeDO's code.
-- Vulkan and WebGPU outside a browser use the card's matrix cores, which Chrome does not offer to a page. A card without
-  them will be slower than the first table says.
+- One card and one scene. On an RTX 4080 the gap was smaller: an earlier version through CUDA took 1.52 ms where NeDO's took 1.81, 16%
+  less, in the same container on `two-layers`. Other scenes have not been timed beside NeDO's code.
+- Nothing has been timed on AMD, Intel or Apple GPUs. The rows with matrix cores switched off ran on the L4 too: they say what the cores
+  are worth there, not how fast a card of another maker is.
+- All rows are of one version of the solver. What came after it has not been timed on an L4, among it the programs for CUDA that are made
+  ahead of time and a faster network for Vulkan's matrix cores.
+- They are with `bodyAsPlanes` on, NeDO's own way for that scene. The default way does more and takes longer, and is not in the tables.
+- Extra proposals after a hard hit (`hitIterations`) were off.
+- This port does less work in places. It looks for neighbours within 6 mm where NeDO's scene says 8, ahead along the way of each vertex, and
+  lists under a third of the pairs. It first moves the whole cloth by its mean way. NeDO's casts a ray to tell whether cloth is inside
+  a body, where this port goes by the nearest surface.
+- The cloth is not the same to the last digit. After 20 steps this port's lies about 1.3 mm from NeDO's, where two runs of NeDO's own code
+  lie 0.4 mm apart. After 300 steps the middle of the cloth was 5 to 7 mm lower than NeDO's in the first session
+  and 4 to 6 mm higher in the second.
+- Chrome was headless, on Linux, with 16-bit floats switched on by a flag that it leaves off on NVIDIA cards there.
 - The comparison is with NeDO's CUDA code only. Its authors also show WebGPU demos in the browser, which are not compared here.
-- Chrome was headless, on Linux. Chrome on Windows and every Mac are not timed yet.
-- The cloth is not the same to the last digit. After 20 steps this port's lies 1.2 to 1.6 mm from NeDO's, where two runs
-  of NeDO's own code lie 0.4 mm apart. The port keeps lists of near neighbours for longer and tells by the nearest surface
-  whether cloth is inside a body, where NeDO counts the surfaces a ray crosses.
-- After the first session a correction for rounding in the 16-bit network was added. It gives the GPU no more to do, and
-  the Vulkan and WebGPU rows were not timed again.
 
 `ExampleScene` in the tests of `nedo-gpu` is the program that was timed. It runs NeDO's own scenes, which their README
 says where to get: see [Timing](#timing).
