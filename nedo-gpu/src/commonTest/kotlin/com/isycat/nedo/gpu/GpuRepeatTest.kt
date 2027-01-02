@@ -24,6 +24,11 @@ class GpuRepeatTest {
     }
 
     @Test
+    fun proposalsOnACoarserClothRepeatExactly(): GpuTestResult = gpuTest { gpu ->
+        repeats(gpu, SolverSettings(iterations = 4, queryRadius = 0.008, filterRings = 1, coarse = 2))
+    }
+
+    @Test
     fun clothRepeatsExactlyWhereAProgramCanUseFewBuffers(): GpuTestResult = gpuTest { gpu ->
         val few = object : Gpu by gpu {
             override val buffersAtOnce: Int = 8
@@ -34,12 +39,19 @@ class GpuRepeatTest {
     /** A list may run out of room in the middle of a step, when the optimizer has already moved on what it remembers. */
     @Test
     fun aStepTakenAgainEndsAsIfItHadHadRoom(): GpuTestResult = gpuTest { gpu ->
+        takenAgain(gpu, SolverSettings(iterations = 5, bodyAsPlanes = true))
+    }
+
+    @Test
+    fun aStepTakenAgainOnACoarserClothEndsAsIfItHadHadRoom(): GpuTestResult = gpuTest { gpu ->
+        takenAgain(gpu, SolverSettings(iterations = 4, coarse = 2))
+    }
+
+    private suspend fun takenAgain(gpu: Gpu, proposals: SolverSettings) {
         // Every step searches. A list that is kept would be searched anew only for the step that is taken again.
-        val settings = SolverSettings(
-            iterations = 5,
+        val settings = proposals.copy(
             queryRadius = 0.008,
             filterRings = 1,
-            bodyAsPlanes = true,
             exactRepeats = true,
             reuseContacts = false,
         )

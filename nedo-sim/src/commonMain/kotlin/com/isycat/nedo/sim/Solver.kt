@@ -25,6 +25,9 @@ public enum class Start {
  * @property hitIterations how many proposals the GPU makes in a time step in which cloth is hit fast or still flies from it, since
  * that takes more of them to settle. No more than [iterations], as in the reference, never makes any more: compare with the
  * reference at zero. A body that is not only planes waits for the cloth in its way, and needs more of them to catch up.
+ * @property coarse how many proposals the GPU makes on a coarser cloth of a quarter of the vertices, the first ones of a time step, out of
+ * [iterations]. Those after a hit take turns in the same way, and the last two are the full cloth's. Two out of four end as near as five on the full
+ * cloth alone. Zero, as in the reference, makes none.
  * @property tolerance a time step asks for no more proposals once the largest force left on any vertex is below
  * this, N. Zero, as in the reference, always makes all of them.
  * @property queryRadius the distance within which primitives are listed as possible contacts, m. A vertex may move
@@ -58,6 +61,7 @@ public data class SolverSettings(
     val bodyAsPlanes: Boolean = false,
     val exactRepeats: Boolean = false,
     val hitIterations: Int = if (bodyAsPlanes) 15 else 60,
+    val coarse: Int = 0,
 )
 
 /** The moving state of a piece of cloth: where it is and how fast it goes. */

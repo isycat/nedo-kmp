@@ -115,7 +115,7 @@ internal class GpuBody(
         val partRoom = generateSequence(1) { 4 * it }.first { it >= collider.parts }
         fun finding(going: Boolean, passesLed: Boolean) =
             "const GOING: bool = $going;\nconst PASSES_LED: bool = $passesLed;\nconst PART_ROOM: u32 = ${if (going) partRoom else 1}u;\n" +
-            names + Shaders.BODY_GRID + Shaders.CLOSEST + Shaders.BODY_PLANES
+                names + Shaders.BODY_GRID + Shaders.CLOSEST + Shaders.BODY_PLANES
         fun find(at: GpuBuffer, from: GpuBuffer, passesLed: Boolean = false) = make.pass(
             finding(going = at === heading, passesLed), "body_planes", clothVertices, "rrrrrrrw",
             at, from, pose, mesh, frame, starts, items, planes,

@@ -120,7 +120,7 @@ internal class GpuOptimizer(
         const val STATE = 8
 
         /** Bytes of the step scale. */
-        private const val SCALE = 12L
+        const val SCALE = 12L
 
         /** The least the logarithm of the step scale can be. */
         const val MIN_LOG_SCALE = -20.0

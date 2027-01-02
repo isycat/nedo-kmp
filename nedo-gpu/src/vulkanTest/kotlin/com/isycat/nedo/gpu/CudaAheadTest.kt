@@ -58,6 +58,12 @@ class CudaAheadTest {
         }
         // Programs for bodies of more parts differ in the room they have for them.
         for (parts in listOf(16, 64, MOST_PARTS)) solve(gpu, sheet(SMALL, sewn = false), SolverSettings(bodyAsPlanes = true), boxes(parts))
+        for (exact in listOf(
+            false,
+            true,
+        )) {
+            solve(gpu, sheet(SMALL, sewn = false), SolverSettings(coarse = 2, exactRepeats = exact), boxes(1))
+        }
         // Which size of workgroup cloth gets depends on the card: see [Fused].
         for (warps in listOf(2, 4)) solve(gpu, sheet(SMALL, sewn = false), SolverSettings(), null, FusedBy(warps))
         return gpu.programs

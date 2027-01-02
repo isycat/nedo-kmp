@@ -76,6 +76,18 @@ fn squared_distance(x: Point, face: u32) -> f32 {
     return dot(found.offset, found.offset);
 }
 
+// Whether a triangle, its number plus one, comes before another by how near it is. Of two as near as each other, as those that share the
+// nearest corner are, it is the one with the lower number: which is met first differs from run to run (body_sort.wgsl), and with
+// it the rounding of everything that follows. Zero stands for none, which no triangle as far as the reach comes before.
+fn comes_before(squared: f32, hit: u32, other: f32, other_hit: u32) -> bool {
+    return squared < other || (squared == other && hit < other_hit);
+}
+
+// The same for each of four others.
+fn comes_before_each(squared: f32, hit: u32, others: vec4<f32>, other_hits: vec4<u32>) -> vec4<bool> {
+    return (vec4<f32>(squared) < others) | ((vec4<f32>(squared) == others) & (vec4<u32>(hit) < other_hits));
+}
+
 // The nearest triangle of each part to x, within reach of x or of its way to x + going: its number plus one, or zero for
 // none. The one that was
 // nearest to vertex v last time is measured first. It is most often still nearest or next to it, and a triangle whose
@@ -125,7 +137,7 @@ fn nearest(x: Point, v: u32, going: vec3<f32>) -> array<u32, PART_ROOM> {
             }
             let squared = squared_distance(x, face);
             let part = body[BODY_PARTS + body[BODY_FACES + 3u * face]];
-            if (squared < best[part]) {
+            if (comes_before(squared, face + 1u, best[part], hit[part])) {
                 best[part] = squared;
                 hit[part] = face + 1u;
                 worst = 0.0;
@@ -152,7 +164,7 @@ struct Nearest {
 fn put_in(found: ptr<function, Nearest>, squared: f32, hit: u32) {
     let close = (*found).close;
     let further = (*found).further;
-    if (squared >= (*found).next) {
+    if (squared > (*found).next) {
         return;
     }
     // Each place takes what was before it where the new one goes before that, and the new one where it goes right there.
@@ -163,10 +175,12 @@ fn put_in(found: ptr<function, Nearest>, squared: f32, hit: u32) {
     (*found).further = min(further, max(before_further, vec4<f32>(squared)));
     let hits = (*found).hits;
     let more = (*found).more;
-    let pushed_close = select(vec4<u32>(hit), vec4<u32>(0u, hits.xyz), vec4<f32>(squared) < before_close);
-    let pushed_further = select(vec4<u32>(hit), vec4<u32>(hits.w, more.xyz), vec4<f32>(squared) < before_further);
-    (*found).hits = select(hits, pushed_close, vec4<f32>(squared) < close);
-    (*found).more = select(more, pushed_further, vec4<f32>(squared) < further);
+    let hits_before = vec4<u32>(0u, hits.xyz);
+    let more_before = vec4<u32>(hits.w, more.xyz);
+    let pushed_close = select(vec4<u32>(hit), hits_before, comes_before_each(squared, hit, before_close, hits_before));
+    let pushed_further = select(vec4<u32>(hit), more_before, comes_before_each(squared, hit, before_further, more_before));
+    (*found).hits = select(hits, pushed_close, comes_before_each(squared, hit, close, hits));
+    (*found).more = select(more, pushed_further, comes_before_each(squared, hit, further, more));
 }
 
 // What `planes` keeps for later looks of x, which lies at `at`: see there. The triangles that were nearest last time are
@@ -408,7 +422,7 @@ fn body_planes(@builtin(global_invocation_id) id: vec3<u32>) {
                 break;
             }
             let squared = squared_distance(x, other - 1u);
-            if (squared < best) {
+            if (comes_before(squared, other, best, hit)) {
                 best = squared;
                 hit = other;
             }

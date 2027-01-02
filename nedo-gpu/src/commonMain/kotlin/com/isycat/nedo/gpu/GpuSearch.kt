@@ -265,8 +265,9 @@ internal class GpuSearch(
         val seek = teamwork + (if (gpu.team > 0) Shaders.SEEK_BY_TEAM else Shaders.SEEK) + Shaders.BOXES + Shaders.FEW + Shaders.SEEKERS
         val measuring = teamwork + Shaders.SPOTS + Shaders.BANDS + Shaders.CLOSEST + Shaders.MEASURE + Shaders.PAIRS
         val noting = Shaders.ROOM + Shaders.CELLS + Shaders.BANDS + Shaders.DRIFT + Shaders.ALLOW + Shaders.FOUND
+        val gridding = Shaders.SPOTS + Shaders.BOXES + Shaders.FEW + Shaders.GRID
         return listOf(
-            pass(Shaders.SPOTS + Shaders.BOXES + Shaders.FEW + Shaders.GRID, "grid_count", OVER_PRIMITIVES, "rrwwww", reference, net, boxes, tally, control, spots),
+            pass(gridding, "grid_count", OVER_PRIMITIVES, "rrwwww", reference, net, boxes, tally, control, spots),
             pass(scan, "scan_blocks", OVER_CELLS, "rww", tally, cellStarts, sums),
             pass(scan, "scan_starts", OVER_CELLS, "rwwr", tally, cellStarts, sums, control),
             pass(Shaders.GRID_FILL, "grid_fill", OVER_PRIMITIVES, "rrwrwww", net, boxes, tally, cellStarts, ends, names, sides),

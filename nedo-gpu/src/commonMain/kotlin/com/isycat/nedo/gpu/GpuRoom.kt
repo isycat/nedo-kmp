@@ -20,6 +20,7 @@ internal fun GpuSolver.makeRoom(found: Searched, failed: Int): String? {
             if (it == null) {
                 pairs.retake(failed)
                 optimizer.recall(previousVelocity, previousVelocity.bytes - optimizer.remembered)
+                coarse?.recall()
             }
         }
     }

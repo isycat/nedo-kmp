@@ -34,6 +34,7 @@ import kotlin.time.TimeSource
  * - `NEDO_DEFAULTS` solves with this library's own settings instead of the reference's, except for the proposals a step.
  *   `NEDO_QUERY` then changes the distance within which possible contacts are listed, mm, and `NEDO_REUSE=1` keeps the lists
  *   from one step to the next, as long as they hold good.
+ * - `NEDO_COARSE` has so many of them made on a coarser cloth, the first ones: see [SolverSettings.coarse].
  * - `NEDO_HIT_ITERATIONS` changes how many proposals a step with a fast hit makes, none more than usual unless told otherwise,
  *   or the library's own number with `NEDO_DEFAULTS`.
  * - `NEDO_PLANES=off` has the solve carry the body, as this library does unless told otherwise.
@@ -214,8 +215,7 @@ class ExampleScene {
         return frames
     }
 
-    private fun looksAt(step: Int) =
-        listOf("NEDO_DRAWN", "NEDO_LISTS").mapNotNull { setting(it)?.toInt() }.any { it > 0 && step % it == 0 }
+    private fun looksAt(step: Int) = listOf("NEDO_DRAWN", "NEDO_LISTS").mapNotNull { setting(it)?.toInt() }.any { it > 0 && step % it == 0 }
 
     /** Whether the last step had room for its contacts. If not, it is taken again, and until then its lists are cut short and nothing has moved. */
     private suspend fun wasTaken(solver: GpuSolver): Boolean =
@@ -581,6 +581,7 @@ private class ExamplePlan(private val values: Map<String, String>, val folder: S
             iterations = setting("NEDO_ITERATIONS")?.toInt() ?: number("solver.iterations", usual.iterations.toDouble()).toInt(),
             // The reference makes no more proposals after a fast hit, and these scenes are compared with it.
             hitIterations = setting("NEDO_HIT_ITERATIONS")?.toInt() ?: 0,
+            coarse = setting("NEDO_COARSE")?.toInt() ?: 0,
             queryRadius = number("solver.query_radius", usual.queryRadius),
             filterRings = number("solver.filter_rings", usual.filterRings.toDouble()).toInt(),
             gamma = number("solver.dat_gamma", usual.gamma),
@@ -594,6 +595,7 @@ private class ExamplePlan(private val values: Map<String, String>, val folder: S
                 SolverSettings(
                     iterations = theirs.iterations,
                     hitIterations = setting("NEDO_HIT_ITERATIONS")?.toInt() ?: usual.hitIterations,
+                    coarse = theirs.coarse,
                     queryRadius = setting("NEDO_QUERY")?.toDouble()?.div(1000.0) ?: usual.queryRadius,
                     reuseContacts = setting("NEDO_REUSE")?.let { it == "1" } ?: usual.reuseContacts,
                 )

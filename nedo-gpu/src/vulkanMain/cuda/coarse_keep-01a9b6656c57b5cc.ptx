@@ -1,0 +1,91 @@
+// 1 1 1 1
+
+.version 8.4
+.target sm_80
+.address_size 64
+
+
+.visible .entry silk(
+	.param .align 8 .b8 silk_param_0[64]
+)
+{
+	.reg .pred 	%p<2>;
+	.reg .f32 	%f<4>;
+	.reg .b32 	%r<2>;
+	.reg .b64 	%rd<12>;
+
+
+	ld.param.u64 	%rd7, [silk_param_0+48];
+	ld.param.u64 	%rd5, [silk_param_0+32];
+	ld.param.u64 	%rd3, [silk_param_0+16];
+	cvta.to.global.u64 	%rd9, %rd5;
+	ld.global.u32 	%r1, [%rd9+4];
+	setp.ne.s32 	%p1, %r1, 0;
+	@%p1 bra 	$L__BB0_2;
+
+	cvta.to.global.u64 	%rd10, %rd3;
+	ld.global.f32 	%f1, [%rd10];
+	cvta.to.global.u64 	%rd11, %rd7;
+	st.global.f32 	[%rd11], %f1;
+	ld.global.f32 	%f2, [%rd10+4];
+	st.global.f32 	[%rd11+4], %f2;
+	ld.global.f32 	%f3, [%rd10+8];
+	st.global.f32 	[%rd11+8], %f3;
+
+$L__BB0_2:
+	ret;
+
+}
+.visible .entry nedo_counted(
+	.param .align 8 .b8 nedo_counted_param_0[64],
+	.param .u64 nedo_counted_param_1
+)
+{
+	.reg .pred 	%p<4>;
+	.reg .f32 	%f<4>;
+	.reg .b32 	%r<12>;
+	.reg .b64 	%rd<14>;
+
+
+	ld.param.u64 	%rd12, [nedo_counted_param_1];
+	ld.param.u64 	%rd10, [nedo_counted_param_0+48];
+	ld.param.u64 	%rd8, [nedo_counted_param_0+32];
+	ld.param.u64 	%rd6, [nedo_counted_param_0+16];
+	cvta.to.global.u64 	%rd13, %rd12;
+	ld.global.u32 	%r6, [%rd13+4];
+	ld.global.u32 	%r7, [%rd13];
+	mul.lo.s32 	%r8, %r6, %r7;
+	ld.global.u32 	%r9, [%rd13+8];
+	mul.lo.s32 	%r1, %r8, %r9;
+	mov.u32 	%r11, %ctaid.x;
+	setp.ge.u32 	%p1, %r11, %r1;
+	@%p1 bra 	$L__BB1_5;
+
+	cvta.to.global.u64 	%rd1, %rd10;
+	cvta.to.global.u64 	%rd2, %rd8;
+	cvta.to.global.u64 	%rd3, %rd6;
+	mov.u32 	%r3, %nctaid.x;
+
+$L__BB1_2:
+	ld.global.u32 	%r10, [%rd2+4];
+	setp.ne.s32 	%p2, %r10, 0;
+	@%p2 bra 	$L__BB1_4;
+
+	ld.global.f32 	%f1, [%rd3];
+	st.global.f32 	[%rd1], %f1;
+	ld.global.f32 	%f2, [%rd3+4];
+	st.global.f32 	[%rd1+4], %f2;
+	ld.global.f32 	%f3, [%rd3+8];
+	st.global.f32 	[%rd1+8], %f3;
+
+$L__BB1_4:
+	bar.sync 	0;
+	add.s32 	%r11, %r11, %r3;
+	setp.lt.u32 	%p3, %r11, %r1;
+	@%p3 bra 	$L__BB1_2;
+
+$L__BB1_5:
+	ret;
+
+}
+

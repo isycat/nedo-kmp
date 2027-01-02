@@ -134,6 +134,13 @@ public class GpuSolver internal constructor(
         GpuOptimizer.Aim(candidate, inertial, wanted).takeIf { solved == count },
     )
 
+    /** Makes the first proposals of a step: see [SolverSettings.coarse]. */
+    internal val coarse = if (settings.coarse == 0) {
+        null
+    } else {
+        GpuCoarse(make, optimizer, weights, model.graph, network, settings.gamma * query * HALF)
+    }
+
     /**
      * How fast every vertex went in the step before the last, and behind it what the optimizer remembered after the last whole step:
      * by the time a list is found to have no room, the proposals of that step may have moved it on.
@@ -216,6 +223,11 @@ public class GpuSolver internal constructor(
             told + Shaders.HELD_BACK, "held_back", points - count, "rrrww",
             candidate, before, it.pose, control, lastPose,
         )
+    }
+
+    /** Notes a hit by cloth that flew into something: a body that stands still is not held back. */
+    private val slowed = heldBack?.let {
+        make.pass("const HIT: f32 = $HIT;\n$HIT_NOTED" + Shaders.SLOWED, "slowed", count, "rrw", candidate, inertial, control)
     }
     private val weighHit = make.pass("${HIT_NOTED}const HIT_FOR: f32 = $HIT_FOR;\n" + Shaders.HIT, "weigh_hit", 1, "wr", hit, control)
     private val aim = make.pass(
@@ -427,13 +439,17 @@ public class GpuSolver internal constructor(
         }
         repeat(proposals) { propose(encoder, it, ask(it, proposals), proposing) }
         heldBack?.run(encoder)
-        if (hit) settleHit(encoder, proposing)
+        if (hit) {
+            slowed?.run(encoder)
+            settleHit(encoder, proposing)
+        }
         recorded++
         if (holds) {
             body?.keep(encoder)
             pairs.keep(encoder)
         }
         finish.run(encoder)
+        coarse?.keep(encoder)
         if (settings.bodyAsPlanes) body?.let { encoder.copy(it.pose, positions, it.pose.bytes, toOffset = Points.BYTES * count) }
     }
 
@@ -458,10 +474,15 @@ public class GpuSolver internal constructor(
     private fun propose(encoder: GpuEncoder, number: Int, ask: GpuSearch.Ask?, proposing: (Int) -> Unit) {
         evaluateMoved(encoder)
         proposing(number)
-        optimizer.propose(encoder)
-        if (!optimizer.aims) aim.run(encoder)
+        val coarsely = coarse?.takeIf { goesCoarse(number) }
+        coarsely?.propose(encoder) ?: optimizer.propose(encoder)
+        if (coarsely != null || !optimizer.aims) aim.run(encoder)
         advance(encoder, ask = ask, ahead = false) { move.run(encoder) }
     }
+
+    /** Whether a step's proposal [number] is for the coarser cloth. */
+    private fun goesCoarse(number: Int): Boolean =
+        number % proposals < settings.coarse && (number < proposals || number < settings.hitIterations - LAST_FULL)
 
     private fun becameFast() {
         fastIn = recorded
@@ -528,6 +549,7 @@ public class GpuSolver internal constructor(
         body?.close()
         motion?.close()
         elastic.close()
+        coarse?.close()
         optimizer.close()
         make.close()
         scene.close()
@@ -615,6 +637,9 @@ public class GpuSolver internal constructor(
          * is pushed aside before any neighbour is that far ahead. In 10 moves, 3 of 6 such steps still end so, in 20 or more none of 8.
          */
         const val MOVES_OF_HIT = 30
+
+        /** How many proposals after a hit are for the full cloth at the least, at the end. */
+        const val LAST_FULL = 2
 
         /** For how long steps are taken with more proposals from a hit on, s. */
         const val HIT_FOR = 0.2

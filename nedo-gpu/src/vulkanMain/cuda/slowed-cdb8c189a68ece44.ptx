@@ -1,0 +1,228 @@
+// 64 1 1 1
+
+.version 8.4
+.target sm_80
+.address_size 64
+
+.shared .align 4 .u32 full_g4;
+
+.visible .entry silk(
+	.param .align 8 .b8 silk_param_0[64]
+)
+{
+	.reg .pred 	%p<6>;
+	.reg .f32 	%f<22>;
+	.reg .b32 	%r<23>;
+	.reg .b64 	%rd<25>;
+
+
+	ld.param.u64 	%rd7, [silk_param_0+48];
+	ld.param.u64 	%rd5, [silk_param_0+32];
+	ld.param.u64 	%rd3, [silk_param_0+16];
+	ld.param.u64 	%rd1, [silk_param_0];
+	cvta.to.global.u64 	%rd12, %rd1;
+	cvta.to.global.u64 	%rd13, %rd7;
+	ld.global.f32 	%f1, [%rd12+68];
+	ld.global.u32 	%r1, [%rd12];
+	mov.u32 	%r3, %ctaid.x;
+	shl.b32 	%r4, %r3, 6;
+	mov.u32 	%r5, %tid.x;
+	add.s32 	%r2, %r4, %r5;
+	and.b32  	%r6, %r2, 63;
+	setp.ne.s32 	%p1, %r6, 0;
+	add.s64 	%rd9, %rd13, 4;
+	@%p1 bra 	$L__BB0_2;
+
+	ld.volatile.global.u32 	%r7, [%rd9];
+	st.shared.u32 	[full_g4], %r7;
+
+$L__BB0_2:
+	bar.sync 	0;
+	ld.shared.u32 	%r8, [full_g4];
+	bar.sync 	0;
+	setp.ne.s32 	%p2, %r8, 0;
+	setp.ge.u32 	%p3, %r2, %r1;
+	or.pred  	%p4, %p3, %p2;
+	@%p4 bra 	$L__BB0_5;
+
+	cvta.to.global.u64 	%rd14, %rd5;
+	mul.lo.s32 	%r9, %r2, 6;
+	cvta.to.global.u64 	%rd15, %rd3;
+	mul.wide.u32 	%rd16, %r9, 4;
+	add.s64 	%rd17, %rd15, %rd16;
+	add.s32 	%r10, %r9, 2;
+	mul.wide.u32 	%rd18, %r10, 4;
+	add.s64 	%rd19, %rd15, %rd18;
+	add.s32 	%r11, %r9, 4;
+	mul.wide.u32 	%rd20, %r11, 4;
+	add.s64 	%rd21, %rd15, %rd20;
+	add.s64 	%rd22, %rd14, %rd16;
+	add.s64 	%rd23, %rd14, %rd18;
+	add.s64 	%rd24, %rd14, %rd20;
+	ld.global.u32 	%r12, [%rd22];
+	ld.global.u32 	%r13, [%rd17];
+	sub.s32 	%r14, %r12, %r13;
+	ld.global.u32 	%r15, [%rd22+4];
+	ld.global.u32 	%r16, [%rd17+4];
+	sub.s32 	%r17, %r15, %r16;
+	ld.global.u32 	%r18, [%rd23];
+	ld.global.u32 	%r19, [%rd19];
+	sub.s32 	%r20, %r18, %r19;
+	cvt.rn.f32.s32 	%f2, %r14;
+	cvt.rn.f32.s32 	%f3, %r17;
+	cvt.rn.f32.s32 	%f4, %r20;
+	ld.global.f32 	%f5, [%rd23+4];
+	ld.global.f32 	%f6, [%rd19+4];
+	sub.ftz.f32 	%f7, %f5, %f6;
+	ld.global.f32 	%f8, [%rd24];
+	ld.global.f32 	%f9, [%rd21];
+	sub.ftz.f32 	%f10, %f8, %f9;
+	ld.global.f32 	%f11, [%rd24+4];
+	ld.global.f32 	%f12, [%rd21+4];
+	sub.ftz.f32 	%f13, %f11, %f12;
+	fma.rn.ftz.f32 	%f14, %f2, 0f3C000000, %f7;
+	fma.rn.ftz.f32 	%f15, %f3, 0f3C000000, %f10;
+	fma.rn.ftz.f32 	%f16, %f4, 0f3C000000, %f13;
+	mul.ftz.f32 	%f17, %f15, %f15;
+	fma.rn.ftz.f32 	%f18, %f14, %f14, %f17;
+	fma.rn.ftz.f32 	%f19, %f16, %f16, %f18;
+	sqrt.approx.ftz.f32 	%f20, %f19;
+	mul.ftz.f32 	%f21, %f1, 0f4019999A;
+	setp.leu.ftz.f32 	%p5, %f20, %f21;
+	@%p5 bra 	$L__BB0_5;
+
+	ld.volatile.global.u32 	%r21, [%rd9+20];
+	add.s32 	%r22, %r21, 1;
+	st.volatile.global.u32 	[%rd9+444], %r22;
+
+$L__BB0_5:
+	ret;
+
+}
+.visible .entry nedo_counted(
+	.param .align 8 .b8 nedo_counted_param_0[64],
+	.param .u64 nedo_counted_param_1
+)
+{
+	.reg .pred 	%p<8>;
+	.reg .f32 	%f<22>;
+	.reg .b32 	%r<36>;
+	.reg .b64 	%rd<34>;
+
+
+	ld.param.u64 	%rd14, [nedo_counted_param_1];
+	ld.param.u64 	%rd12, [nedo_counted_param_0+48];
+	ld.param.u64 	%rd10, [nedo_counted_param_0+32];
+	ld.param.u64 	%rd8, [nedo_counted_param_0+16];
+	ld.param.u64 	%rd6, [nedo_counted_param_0];
+	cvta.to.global.u64 	%rd15, %rd14;
+	ld.global.u32 	%r10, [%rd15+4];
+	ld.global.u32 	%r1, [%rd15];
+	mul.lo.s32 	%r11, %r10, %r1;
+	ld.global.u32 	%r12, [%rd15+8];
+	mul.lo.s32 	%r2, %r11, %r12;
+	mov.u32 	%r35, %ctaid.x;
+	setp.ge.u32 	%p1, %r35, %r2;
+	@%p1 bra 	$L__BB1_8;
+
+	cvta.to.global.u64 	%rd1, %rd10;
+	cvta.to.global.u64 	%rd2, %rd8;
+	cvta.to.global.u64 	%rd3, %rd6;
+	mov.u32 	%r4, %tid.x;
+	mov.u32 	%r5, %nctaid.x;
+	cvta.to.global.u64 	%rd4, %rd12;
+	add.s64 	%rd5, %rd4, 4;
+
+$L__BB1_2:
+	ld.global.f32 	%f1, [%rd3+68];
+	ld.global.u32 	%r7, [%rd3];
+	rem.u32 	%r13, %r35, %r1;
+	shl.b32 	%r14, %r13, 6;
+	add.s32 	%r8, %r14, %r4;
+	and.b32  	%r15, %r8, 63;
+	setp.ne.s32 	%p2, %r15, 0;
+	@%p2 bra 	$L__BB1_4;
+
+	ld.volatile.global.u32 	%r16, [%rd5];
+	st.shared.u32 	[full_g4], %r16;
+
+$L__BB1_4:
+	bar.sync 	0;
+	ld.shared.u32 	%r17, [full_g4];
+	bar.sync 	0;
+	setp.ne.s32 	%p3, %r17, 0;
+	setp.ge.u32 	%p4, %r8, %r7;
+	or.pred  	%p5, %p4, %p3;
+	@%p5 bra 	$L__BB1_7;
+
+	mul.lo.s32 	%r18, %r8, 6;
+	mul.wide.u32 	%rd16, %r18, 4;
+	add.s64 	%rd17, %rd2, %rd16;
+	or.b32  	%r19, %r18, 1;
+	mul.wide.u32 	%rd18, %r19, 4;
+	add.s64 	%rd19, %rd2, %rd18;
+	add.s32 	%r20, %r18, 2;
+	mul.wide.u32 	%rd20, %r20, 4;
+	add.s64 	%rd21, %rd2, %rd20;
+	add.s32 	%r21, %r18, 3;
+	mul.wide.u32 	%rd22, %r21, 4;
+	add.s64 	%rd23, %rd2, %rd22;
+	add.s32 	%r22, %r18, 4;
+	mul.wide.u32 	%rd24, %r22, 4;
+	add.s64 	%rd25, %rd2, %rd24;
+	add.s32 	%r23, %r18, 5;
+	mul.wide.u32 	%rd26, %r23, 4;
+	add.s64 	%rd27, %rd2, %rd26;
+	add.s64 	%rd28, %rd1, %rd16;
+	add.s64 	%rd29, %rd1, %rd18;
+	add.s64 	%rd30, %rd1, %rd20;
+	add.s64 	%rd31, %rd1, %rd22;
+	add.s64 	%rd32, %rd1, %rd24;
+	add.s64 	%rd33, %rd1, %rd26;
+	ld.global.u32 	%r24, [%rd28];
+	ld.global.u32 	%r25, [%rd17];
+	sub.s32 	%r26, %r24, %r25;
+	ld.global.u32 	%r27, [%rd29];
+	ld.global.u32 	%r28, [%rd19];
+	sub.s32 	%r29, %r27, %r28;
+	ld.global.u32 	%r30, [%rd30];
+	ld.global.u32 	%r31, [%rd21];
+	sub.s32 	%r32, %r30, %r31;
+	cvt.rn.f32.s32 	%f2, %r26;
+	cvt.rn.f32.s32 	%f3, %r29;
+	cvt.rn.f32.s32 	%f4, %r32;
+	ld.global.f32 	%f5, [%rd31];
+	ld.global.f32 	%f6, [%rd23];
+	sub.ftz.f32 	%f7, %f5, %f6;
+	ld.global.f32 	%f8, [%rd32];
+	ld.global.f32 	%f9, [%rd25];
+	sub.ftz.f32 	%f10, %f8, %f9;
+	ld.global.f32 	%f11, [%rd33];
+	ld.global.f32 	%f12, [%rd27];
+	sub.ftz.f32 	%f13, %f11, %f12;
+	fma.rn.ftz.f32 	%f14, %f2, 0f3C000000, %f7;
+	fma.rn.ftz.f32 	%f15, %f3, 0f3C000000, %f10;
+	fma.rn.ftz.f32 	%f16, %f4, 0f3C000000, %f13;
+	mul.ftz.f32 	%f17, %f15, %f15;
+	fma.rn.ftz.f32 	%f18, %f14, %f14, %f17;
+	fma.rn.ftz.f32 	%f19, %f16, %f16, %f18;
+	sqrt.approx.ftz.f32 	%f20, %f19;
+	mul.ftz.f32 	%f21, %f1, 0f4019999A;
+	setp.leu.ftz.f32 	%p6, %f20, %f21;
+	@%p6 bra 	$L__BB1_7;
+
+	ld.volatile.global.u32 	%r33, [%rd5+20];
+	add.s32 	%r34, %r33, 1;
+	st.volatile.global.u32 	[%rd5+444], %r34;
+
+$L__BB1_7:
+	bar.sync 	0;
+	add.s32 	%r35, %r35, %r5;
+	setp.lt.u32 	%p7, %r35, %r2;
+	@%p7 bra 	$L__BB1_2;
+
+$L__BB1_8:
+	ret;
+
+}
+

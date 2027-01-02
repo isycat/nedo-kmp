@@ -17,6 +17,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** Cloth and a body that meet at several times what one search allows for in a step stay out of each other. */
@@ -50,6 +51,30 @@ class GpuFastClothTest {
     @Test
     fun clothMakesWayInTimeForAFastBallThatTheSolveCarries(): GpuTestResult = gpuTest { gpu ->
         run(gpu, "a ball at 8 m/s, carried", dart(8.0), settings = SolverSettings(iterations = 5), steps = 2 * HIT_STEPS)
+    }
+
+    /** Nothing holds back a body that stands still, so only the cloth shows that it flew into it. */
+    @Test
+    fun clothThatFliesIntoABallTakesMoreProposals(): GpuTestResult = gpuTest { gpu ->
+        val (rest, faces) = sheets(side = 13, spacing = 0.02)
+        val few = SolverSettings(iterations = 5, hitIterations = 0, exactRepeats = true)
+        val (usual, more) = listOf(few, few.copy(hitIterations = 15)).map {
+            run(
+                gpu,
+                "sheets thrown, up to ${maxOf(it.iterations, it.hitIterations)} proposals",
+                Scene(rest, rest, faces, thrown(rest.size)),
+                settings = it,
+                steps = HIT_STEPS,
+            )
+        }
+        assertTrue(!usual.x.contentEquals(more.x), "a hit took no more proposals")
+    }
+
+    /** With half of the proposals made on a coarser cloth, in steps with a hit too, the sheets stay out of the ball. */
+    @Test
+    fun proposalsOnACoarserClothKeepItOutOfABall(): GpuTestResult = gpuTest { gpu ->
+        val settings = SolverSettings(iterations = 4, hitIterations = 30, coarse = 2)
+        run(gpu, "a ball at 8 m/s, half coarse", dart(8.0), settings = settings, steps = HIT_STEPS)
     }
 
     @Test
@@ -94,6 +119,20 @@ class GpuFastClothTest {
             "more proposals let the ball ${1000 * enough.deepest} mm in, few ${1000 * few.deepest} mm",
         )
         assertTrue(enough.stretched < few.stretched, "more proposals stretched edges ${enough.stretched} times, few ${few.stretched} times")
+    }
+
+    /**
+     * A ball that hits sheets head on is as near to many vertices with one triangle as with the next. Which of them a GPU meets first
+     * differs from run to run, and must not matter.
+     */
+    @Test
+    fun aFastHitRepeatsExactly(): GpuTestResult = gpuTest { gpu ->
+        val usual = settings.copy(exactRepeats = true)
+        for (exact in listOf(usual, usual.copy(reuseContacts = false), usual.copy(bodyAsPlanes = false))) {
+            val (first, second) = List(2) { run(gpu, "a ball at 8 m/s, $it", dart(8.0), 0.02, settings = exact, steps = HIT_STEPS) }
+            val other = first.x.indices.count { first.x[it] != second.x[it] }
+            assertEquals(0, other, "numbers that differ with lists kept: ${exact.reuseContacts}, body as planes: ${exact.bodyAsPlanes}")
+        }
     }
 
     /** Sheets stood on their side in the way of a ball that darts through them at [speed], m/s, and stops dead where it began. */
